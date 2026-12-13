@@ -30,7 +30,8 @@
 |[RemotePlan.cs](../src/RemotePlan.cs)|固定域名、逐地址限制、变更范围、当前配置归属与实际路由检查。|
 |[VergeClient.cs](../src/VergeClient.cs)、[WindowsNetwork.cs](../src/WindowsNetwork.cs)|验证本机服务管道的进程，收发指定请求，读取系统路由、网卡、DNS 和已有 TCP 连接。|
 |[RemoteRun.cs](../src/RemoteRun.cs)、[RemoteGuard.cs](../src/RemoteGuard.cs)|复核并启用临时网卡。限时运行到期停止，持续运行由独立进程监督并逐次续约。两者复用恢复逻辑。|
-|[RemoteSession.cs](../src/RemoteSession.cs)、[RemoteDns.cs](../src/RemoteDns.cs)|核对通过代理建立的 TLS 连接，观测客户端的实际连接、重试及网络冲突。在连接已断且证据充分时替换地址。|
+|[RemoteSession.cs](../src/RemoteSession.cs)、[RemoteDns.cs](../src/RemoteDns.cs)|通过代理核对 TLS 证书，分别识别客户端已建立的连接、新目标及冲突。自动模式补路由，兼容模式只在旧连接消失且条件合适时重建。|
+|[RouteBridge.cs](../src/RouteBridge.cs)、[RouteLeases.cs](../src/RouteLeases.cs)|使用本次专用的本机管道，独立核对进程、网卡和系统解析。在该网卡内创建、续期及释放有限期的单地址路由。|
 |[RemoteHealth.cs](../src/RemoteHealth.cs)|在本机读取本次运行后的远端状态标记，报告时间、初始化与会话刷新。信息只供显示，不影响路由选择和授权。|
 |[RemoteTests.cs](../tests/RemoteTests.cs)、[DesktopTests.cs](../tests/DesktopTests.cs)|模拟内核和恢复进程失效，测试用户实际操作的按钮与结果。|
 
@@ -46,7 +47,9 @@
 
 **本地保存和诊断。** 使用临时文件加同目录替换。发现磁盘上的旧内容已变化就停止本次保存。这个检查防止常见的意外覆盖，不提供跨机器或多会话的数据库事务保证。连接测试的结果只显示在窗口，进程快照只用于本地状态展示。操作系统与被启动程序自身可能仍保留历史。
 
-**地址变化与连接的关系。** 一次 DNS 查询只表示下一次拨号可能用的地址。已有的 TCP 连接仍使用先前选中的地址。为了避免打断正在运行的开发任务，持续模式不会仅凭解析变化就重启网卡。未确认原网卡完整恢复时不允许改用新地址。详见[增强模式的校验与恢复](remote.md)。
+**地址变化与连接的关系。** 同一个桌面进程可能存在多条独立连接。旧的 WebSocket 继续双向传输时，远程控制可能正在用新地址拨号。因此任何一条 TCP 连接存活都不能证明其他连接已准备好，也不适合用作所有新地址的阻止条件。
+
+[当前内核更新 TUN 的逻辑](https://github.com/MetaCubeX/mihomo/blob/v1.19.33/listener/listener.go#L475-L505)在配置改变时关闭原监听再创建。自动模式保留内核的首次配置和原始目标，在 Windows 临时接口上增加单地址，旧地址空闲后再释放。这样无需反复关闭网卡，代价是需要一次管理员确认、额外的证书探测与独立清理。未启用该选项时不能直接写 Windows 路由，走原有保守策略。详见[增强模式的校验与恢复](remote.md)。
 
 ## 相关资料
 

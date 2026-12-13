@@ -63,6 +63,8 @@ namespace ProxyDock
                 "远程面板默认按需持续，但需要主动确认");
             Assert(!((Button)panel.FindName("RemoteMinimize")).IsEnabled &&
                 ((CheckBox)panel.FindName("RemoteIndicator")).IsChecked==true,"检查前不可后台运行，连接记录可自行关闭");
+            var routes=(CheckBox)panel.FindName("AutoAddresses");
+            Assert(routes!=null && routes.IsChecked==true && routes.IsEnabled,"持续模式显示自动换址选项，打开面板不申请系统权限");
             var image=new RenderTargetBitmap(width,height,96,96,PixelFormats.Pbgra32);
             image.Render(root);
             var enc=new PngBitmapEncoder();
@@ -107,7 +109,14 @@ namespace ProxyDock
                 Assert(ack.IsEnabled && !start.IsEnabled && io.Started==0,"面板只读预览不启动增强");
                 ack.IsChecked=true;
                 Assert(start.IsEnabled,"面板勾选后才允许限时开启");
+                var routes=(CheckBox)panel.FindName("AutoAddresses");
+                routes.IsChecked=false;
+                Assert(!start.IsEnabled && !ack.IsEnabled && ack.IsChecked==false,"换址方式变化必须重新预览和确认");
+                Click(check);
+                WaitUI(()=>check.IsEnabled);
+                ack.IsChecked=true;
                 longer.IsChecked=true;
+                Assert(!routes.IsEnabled && routes.Visibility==Visibility.Collapsed,"限时模式不请求自动换址权限");
                 Assert(!start.IsEnabled && ack.IsChecked==false && !ack.IsEnabled &&
                     start.Content.ToString().Contains("10 分钟"),"面板调整时长使旧授权失效");
                 Click(check);

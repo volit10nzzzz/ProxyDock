@@ -316,7 +316,7 @@
       </Border>
     </Grid>
     <DockPanel Grid.Row="3" Margin="32,0" VerticalAlignment="Center">
-      <TextBlock DockPanel.Dock="Right" Margin="14,0,0,0" FontSize="12" FontWeight="SemiBold" Foreground="#66798D" Text="ProxyDock   1.2"/>
+      <TextBlock DockPanel.Dock="Right" Margin="14,0,0,0" FontSize="12" FontWeight="SemiBold" Foreground="#66798D" Text="ProxyDock   1.3"/>
       <Ellipse x:Name="NoticeDot" Width="6" Height="6" Fill="#6F899A" VerticalAlignment="Center" Margin="0,0,9,0"/>
       <TextBlock x:Name="Notice" FontSize="12" Foreground="#526980" TextTrimming="CharacterEllipsis" Text="普通分配仅作用于应用启动。远程增强需要单独检查和确认。"/>
     </DockPanel>

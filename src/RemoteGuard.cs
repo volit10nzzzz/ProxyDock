@@ -60,6 +60,11 @@ namespace ProxyDock
             RemoteFault.Require(!restoreOnly,"恢复进程不探测新地址。");
             return RemoteDns.Verified(service,fresh);
         }
+        public string[] ProveAdditional(string[] fresh)
+        {
+            RemoteFault.Require(!restoreOnly,"恢复进程不探测新地址。");
+            return RemoteDns.VerifyAdditional(service,fresh);
+        }
         public IRemoteGuard Arm(RemotePreview preview) { return RemoteGuard.Launch(preview,Milliseconds); }
         public void Apply(RemotePlan plan,bool on,Action send)
         {

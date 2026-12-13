@@ -13,7 +13,7 @@ using System.Threading.Tasks;
 
 namespace ProxyDock
 {
-    // 路由表只读。临时接口由现有 Clash 服务管理，应用不调用 Windows 路由写入接口。
+    // 只读系统快照。临时网卡归 Clash 管理，额外的单地址租约只能由单独授权的进程操作。
     internal static class WindowsNetwork
     {
         [DllImport("iphlpapi.dll",ExactSpelling=true)]
@@ -37,7 +37,10 @@ namespace ProxyDock
             var destination=Addr(data,12);
             var next=Addr(data,44);
             RemoteFault.Require(number>0 && destination.AddressFamily==next.AddressFamily,"路由表记录异常。");
-            return new NetworkPath(destination+"/"+data[40],number,next.ToString(),BitConverter.ToInt32(data,84));
+            return new NetworkPath(destination+"/"+data[40],number,next.ToString(),BitConverter.ToInt32(data,84),
+                BitConverter.ToUInt64(data,0),BitConverter.ToInt32(data,88),BitConverter.ToUInt32(data,76),
+                // 自动配置地址是接口属性，系统可自行回填。只拒绝回环、发布或永久路由。
+                data[92]!=0 || data[94]!=0 || data[95]!=0);
         }
 
         static List<NetworkPath> Routes()

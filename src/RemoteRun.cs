@@ -22,6 +22,7 @@ namespace ProxyDock
         NetworkView State(string device,bool includeTcp);
         string[] Resolve();
         string[] Prove(string[] fresh);
+        string[] ProveAdditional(string[] fresh);
         IRemoteGuard Arm(RemotePreview preview);
         void Apply(RemotePlan plan,bool on,Action send);
         void Pause(int ms,CancellationToken token);
@@ -96,7 +97,8 @@ namespace ProxyDock
             RemoteFault.Require(guard!=null && guard.Alive,NoGuard);
         }
 
-        internal static NetworkView Verify(IRemoteIO io,RemotePlan plan,IRemoteGuard guard,CancellationToken token,bool settling)
+        internal static NetworkView Verify(IRemoteIO io,RemotePlan plan,IRemoteGuard guard,CancellationToken token,bool settling,
+            Func<NetworkPath,bool> allowed=null)
         {
             Guarded(guard,token);
             RemoteFault.Require(plan.Matches(io.Read(true),true),"未能证实内核只启用了本次临时配置。");
@@ -112,7 +114,7 @@ namespace ProxyDock
                     io.Pause(170,token);
                     continue;
                 }
-                plan.CheckNetwork(view);
+                plan.CheckNetwork(view,allowed);
                 return view;
             }
         }
@@ -123,12 +125,13 @@ namespace ProxyDock
         }
 
         internal static RemoteResult Execute(IRemoteIO io,RemotePreview preview,bool confirmed,CancellationToken token,
-            Action<int> tick,Action<string> detail=null,Func<bool> responsive=null)
+            Action<int> tick,Action<string> detail=null,Func<bool> responsive=null,IRouteWriter leases=null)
         {
             var report=new RemoteResult { Reason=Stop };
             try
             {
                 RemoteFault.Require(confirmed && preview!=null,"请检查后确认游戏已结束，并确认网络影响。");
+                RemoteFault.Require(leases==null || preview.Plan.Persistent,"只有持续模式支持同网卡自动换址。");
                 var first=preview;
                 long nextSwap=0;
                 bool replacing=false;
@@ -139,7 +142,16 @@ namespace ProxyDock
                     CheckUi(responsive);
                     preview.RequireFresh(io.Milliseconds);
                     var next=io.Check(plan.Duration,plan.Device);
-                    RemoteFault.Require(next.Signature==preview.Signature,Changed);
+                    if(leases!=null && next.Signature!=preview.Signature)
+                    {
+                        // 授权窗口出现期间记录常常已更新。仅允许同一内核、原出口和协议族内重新验过证书的地址。
+                        RemoteFault.Require(next.Identity==preview.Identity && plan.BaseKey==next.Plan.BaseKey &&
+                            plan.Device==next.Plan.Device && plan.Duration==next.Plan.Duration &&
+                            plan.NetworkKey==next.Plan.NetworkKey && plan.Accelerator==next.Plan.Accelerator &&
+                            plan.V4Only==next.Plan.V4Only,Changed);
+                        plan=next.Plan;
+                    }
+                    else RemoteFault.Require(next.Signature==preview.Signature,Changed);
                     token.ThrowIfCancellationRequested();
                     string[] replacement=null;
                     long armedAt=io.Milliseconds;
@@ -169,11 +181,13 @@ namespace ProxyDock
                                 report.Verified=report.Restored=false;
                             });
                             acknowledged=true;
-                            Verify(io,plan,guard,token,true);
+                            var installed=Verify(io,plan,guard,token,true);
+                            if(leases!=null)leases.Bind(plan,installed,next.Identity,io.Read(true));
                             report.Verified=true;
                             if(plan.Persistent)
                             {
                                 var watch=new RemoteSession(io,plan,armedAt,nextSwap,tick,detail,responsive);
+                                if(leases!=null)watch.UseLeases(leases,installed);
                                 watch.Watch(guard,token);
                                 replacement=watch.Replacement;
                             }
@@ -185,7 +199,8 @@ namespace ProxyDock
                         }
                         finally
                         {
-                            if(sent)report.Restored=Restore(io,plan,!acknowledged);
+                            try { if(leases!=null)leases.Dispose(); }
+                            finally { if(sent)report.Restored=Restore(io,plan,!acknowledged); }
                         }
                     }
                     if(replacement==null || !report.Restored)break;

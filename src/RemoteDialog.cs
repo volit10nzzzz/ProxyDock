@@ -104,11 +104,17 @@ namespace ProxyDock
                 Place(durations,option,i);
             }
             f.Fields.Children.Add(durations);
+            var auto=new CheckBox { IsChecked=true, Padding=Space(6,0,0,0), Margin=Space(0,13,0,0),
+                Content=Paragraph("自动跟随 DNS 变化 · 适合同时使用 UU（需 Windows 授权）",13,"214C4D") };
+            panel.RegisterName("AutoAddresses",auto);
+            f.Fields.Children.Add(auto);
             var guide=Paragraph("",12);
             guide.Margin=Space(0,10,0,0);
             f.Fields.Children.Add(guide);
             Action explain=()=>guide.Text=index==0?
-                "当前连接在用时保持原地址。断线后按需复核并换址，检测到 UU 或全屏活动时暂停自动切换。退出 ChatGPT 或 ProxyDock 后尝试恢复。":
+                (auto.IsChecked==true?
+                "只给通过证书校验的新地址添加临时路由，不重启网卡。已识别的对局期间保留已有连接，暂停新增。":
+                "兼容模式无需管理员权限。UU 运行、全屏或已有连接时不自动重建网卡，地址轮换后新连接可能超时。"):
                 "到期、解析变化或检测到 UU 进程状态变化时，停止本次增强并核对恢复。";
             explain();
             f.Title("开始之前");
@@ -164,6 +170,7 @@ namespace ProxyDock
                 check.IsEnabled=!locked;
                 check.Content=blocked ? "核对并尝试恢复" : "只读检查";
                 durations.IsEnabled=!locked && !blocked;
+                auto.IsEnabled=!locked && !blocked && index==0;
                 start.Visibility=blocked?Visibility.Collapsed:Visibility.Visible;
                 start.IsEnabled=false;
                 start.Content=action();
@@ -180,10 +187,20 @@ namespace ProxyDock
             };
             lockControls(false);
             if(pendingPlan!=null) alarm();
+            RoutedEventHandler changeMode=delegate{
+                if(working || pendingPlan!=null)return;
+                invalidate();
+                explain();
+                reset();
+            };
+            auto.Checked+=changeMode;
+            auto.Unchecked+=changeMode;
             foreach(var choice in choices)
                 choice.Checked+=delegate{
                     if(working)return;
                     index=Array.IndexOf(choices,choice);
+                    auto.IsEnabled=index==0;
+                    auto.Visibility=index==0?Visibility.Visible:Visibility.Collapsed;
                     invalidate();
                     start.Content=action();
                     explain();
@@ -287,6 +304,7 @@ namespace ProxyDock
                 entryTitle.Text="正在复核";
                 remoteInfo.Visibility=Visibility.Collapsed;
                 bool readIndicator=indicator.IsChecked==true && io is WindowsRemote;
+                bool dynamic=chosen.Plan.Persistent && auto.IsChecked==true && io is WindowsRemote;
                 // 收起面板后仍由 WPF 消息循环确认用户能操作停止按钮。后台网络线程不能自证界面正常。
                 long lastUi=io.Milliseconds;
                 var pulse=new DispatcherTimer { Interval=TimeSpan.FromSeconds(2) };
@@ -299,7 +317,9 @@ namespace ProxyDock
                 start.Background=Ink("A84C21");
                 start.BorderBrush=Ink("A84C21");
                 start.IsEnabled=true;
-                show("正在复核","准备中","正在准备独立恢复进程。本次检查通过后才会临时启用网卡。",false);
+                show("正在复核","准备中",dynamic?
+                    "请在 Windows 确认本次换址。仅换址助手申请管理员权限，取消后不会开启网卡。":
+                    "正在准备独立恢复进程。本次检查通过后才会临时启用网卡。",false);
                 try
                 {
                     Action<int> tick=seconds=>panel.Dispatcher.BeginInvoke(new Action(()=>{
@@ -323,7 +343,19 @@ namespace ProxyDock
                         if(active!=cancel || cancel.IsCancellationRequested)return;
                         detail.Text=hint+" 请在 Mac 项目对话中验证新的操作。";
                     }));
-                    var result=await Task.Run(()=>RemoteRun.Execute(io,chosen,true,cancel.Token,tick,update,responsive));
+                    var result=await Task.Run(()=>{
+                        if(!dynamic)return RemoteRun.Execute(io,chosen,true,cancel.Token,tick,update,responsive);
+                        // 在网卡启用前完成权限确认。超时、拒绝和检查失败均不降级为其他模式。
+                        RouteBridge assistant;
+                        try { assistant=RouteBridge.Start(cancel.Token); }
+                        catch(OperationCanceledException) { return new RemoteResult {Reason="已取消。"}; }
+                        catch(Exception e) { return new RemoteResult { Reason=RemoteFault.Safe(e) }; }
+                        using(assistant)
+                        {
+                            update("助手就绪，正在复核本次地址和恢复条件。");
+                            return RemoteRun.Execute(io,chosen,true,cancel.Token,tick,update,responsive,assistant);
+                        }
+                    });
                     if(!result.Attempted)show("未发送开启请求","未开启",result.Reason,true);
                     else if(result.Restored)
                     {

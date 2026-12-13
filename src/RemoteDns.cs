@@ -94,6 +94,21 @@ namespace ProxyDock
             return false;
         }
 
+        // 动态补充相互独立。已有 IPv4 不轮换时，新 IPv6 仍须单独校验，不强制重测旧地址。
+        internal static string[] Additional(IEnumerable<string> targets,Func<string,bool> verify)
+        {
+            string[] verified=RouteBinding.ParseTargets(String.Join(",",targets));
+            var tasks=verified.Select(ip=>Task.Run(()=>verify(ip))).ToArray();
+            Task.WaitAll(tasks,9200);
+            return verified.Where((ip,index)=>tasks[index].Status==TaskStatus.RanToCompletion && tasks[index].Result).ToArray();
+        }
+
+        internal static string[] VerifyAdditional(VergeClient service,string[] targets)
+        {
+            int port=service.VerifiedPort();
+            return Additional(targets,ip=>Verify(port,ip));
+        }
+
         static bool Verify(int port,string literal)
         {
             var request=Encoding.ASCII.GetBytes(Request(literal));

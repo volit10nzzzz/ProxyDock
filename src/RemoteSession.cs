@@ -5,7 +5,7 @@ using System.Threading;
 namespace ProxyDock
 {
     // 生命周期由用户确认开启，一条连接可以跨越很多次 DNS 轮换。
-    // 只有客户端确实在尝试新地址且旧连接已断时，才考虑用新地址替换本次网卡。
+    // 动态模式只给已验证的新目标临时补路由。兼容模式没有写路由的权限，沿用保守的断线重建。
     internal sealed class RemoteSession
     {
         const int SettleMs=7000;
@@ -24,6 +24,22 @@ namespace ProxyDock
         string[] current;
         string[] attempted=new string[0];
         string last="";
+        IRouteWriter writer;
+        RouteBinding binding;
+        string[] extras=new string[0];
+        long nextSync,proveAfter;
+        readonly System.Collections.Generic.Dictionary<string,long> proved=
+            new System.Collections.Generic.Dictionary<string,long>();
+        internal void UseLeases(IRouteWriter lease,NetworkView installed)
+        {
+            writer=lease;
+            binding=new RouteBinding(installed,plan.Targets,plan.Device);
+            plan.BindDynamic(binding);
+        }
+        bool Allowed(NetworkPath row)
+        {
+            return binding!=null && binding.Allowed(row,extras);
+        }
 
         internal string[] Replacement { get; private set; }
 
@@ -50,7 +66,7 @@ namespace ProxyDock
         void InspectDns(long now)
         {
             if(now<nextDns)return;
-            nextDns=now+ReadDnsMs;
+            nextDns=now+(writer==null?ReadDnsMs:4000);
             string[] answers=null;
             try { answers=RemoteDns.Candidates(io.Resolve()); }
             catch(RemoteFault) { }
@@ -59,6 +75,8 @@ namespace ProxyDock
                 stableAt=io.Milliseconds;
                 attemptAt=-1;
                 current=answers;
+                proveAfter=0;
+                if(writer!=null)nextSync=0;
             }
         }
 
@@ -67,6 +85,54 @@ namespace ProxyDock
             return view.ClientRunning && !view.Busy && !view.Hold && !view.Accelerator && !selected.HasConnection(view) &&
                 !view.Connected.Any(ip=>candidates.Contains(ip.ToString()) ||
                     selected.Targets.Contains(ip+(ip.AddressFamily==System.Net.Sockets.AddressFamily.InterNetwork?"/32":"/128")));
+        }
+
+        void Extend(NetworkView view,CancellationToken token)
+        {
+            long now=io.Milliseconds;
+            var supported=(current??new string[0]).Where(ip=>!plan.V4Only || ip.Contains(".")).ToArray();
+            foreach(var key in proved.Keys.Where(k=>!supported.Contains(k) || proved[k]<=now).ToArray())proved.Remove(key);
+            var missing=supported.Where(ip=>!plan.Targets.Contains(RouteBinding.Prefix(System.Net.IPAddress.Parse(ip))) &&
+                !extras.Contains(ip)).ToArray();
+            bool prove=missing.Length>0 && supported.Length<=6 && !view.Busy && now>=proveAfter &&
+                missing.Any(ip=>!proved.ContainsKey(ip) && binding.Free(view,ip));
+            if(prove)
+            {
+                proveAfter=now+14000;
+                Display("地址已轮换，正通过 Clash 核对新目标的证书。原连接保持不变。");
+                try
+                {
+                    // 只核对新目标，不向其他程序已占用的地址发送探测。
+                    var available=missing.Where(ip=>binding.Free(view,ip) && !proved.ContainsKey(ip)).ToArray();
+                    var verified=io.ProveAdditional(available);
+                    if(!verified.All(available.Contains))throw new RemoteFault(RouteBinding.Invalid);
+                    foreach(var ip in verified)proved[ip]=io.Milliseconds+90000;
+                }
+                catch(RemoteFault) { }
+                nextSync=0;
+                now=io.Milliseconds;
+            }
+            if(now>=nextSync)
+            {
+                token.ThrowIfCancellationRequested();
+                RemoteRun.CheckUi(responsive);
+                RemoteFault.Require(now<until,"换址期间保护已到期。");
+                var grant=supported.Where(ip=>extras.Contains(ip) || proved.ContainsKey(ip)).ToArray();
+                if(grant.Length>6)grant=new string[0];
+                var permitted=grant.Concat(extras).Distinct().ToArray();
+                var confirmed=writer.Sync(grant);
+                RemoteFault.Require(confirmed.Length<=LeasedRoutes.Capacity && confirmed.All(permitted.Contains),
+                    "换址回执与本轮授权的目标不一致。");
+                extras=confirmed;
+                nextSync=io.Milliseconds+5100;
+            }
+            var ready=plan.Targets.Select(x=>x.Split('/')[0]).Concat(extras).ToArray();
+            bool linked=view.ClientConnections.Any(a=>ready.Contains(a.ToString()));
+            string state=current==null?"解析暂时不可用，保留活动连接。":
+                supported.All(ready.Contains)?"当前地址已覆盖。":
+                view.Busy?"游戏或演示中，暂停添加地址。":"部分新地址待证书或路由核对。";
+            Display(state+" 动态地址 "+extras.Length+" 个。"+(linked?"ChatGPT 有目标连接。":"等待 ChatGPT 连接。")+
+                (view.Accelerator?"已保留 UU 和原网卡。":""));
         }
 
         void Decide(NetworkView view,CancellationToken token)
@@ -83,6 +149,7 @@ namespace ProxyDock
                 return;
             }
             noClient=-1;
+            if(writer!=null) { Extend(view,token);return; }
             if(link || avoid)
             {
                 quietAt=attemptAt=-1;
@@ -155,7 +222,8 @@ namespace ProxyDock
                 if(now>=nextCheck || now>=pulse)
                 {
                     InspectDns(now);
-                    var view=RemoteRun.Verify(io,plan,guard,token,false);
+                    var view=RemoteRun.Verify(io,plan,guard,token,false,Allowed);
+                    if(binding!=null)binding.Verify(view);
                     if(io.Milliseconds>=pulse)
                     {
                         RemoteRun.CheckUi(responsive);

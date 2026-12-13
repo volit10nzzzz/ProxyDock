@@ -84,10 +84,20 @@ namespace ProxyDock
     internal sealed class NetworkPath
     {
         internal readonly IPAddress Address;
-        internal readonly int Length, Index;
-        internal readonly string Prefix, Key;
-        internal NetworkPath(string prefix,int index,string gateway,int metric)
+        internal readonly int Length, Index, Metric, Protocol;
+        internal readonly string Prefix, Key, Gateway;
+        internal readonly ulong Luid;
+        internal readonly uint Remaining;
+        internal readonly bool UnsafeFlags;
+        internal NetworkPath(string prefix,int index,string gateway,int metric,ulong luid=0,int protocol=0,
+            uint remaining=UInt32.MaxValue,bool unsafeFlags=false)
         {
+            Gateway=gateway;
+            Metric=metric;
+            Luid=luid;
+            Protocol=protocol;
+            Remaining=remaining;
+            UnsafeFlags=unsafeFlags;
             string[] parts=prefix.Split('/');
             int length;
             IPAddress ip;
@@ -336,7 +346,7 @@ namespace ProxyDock
             return other!=null && BaseKey==other.BaseKey && NetworkKey==other.NetworkKey &&
                 Targets.SequenceEqual(other.Targets) && Duration==other.Duration && Accelerator==other.Accelerator;
         }
-        internal void CheckNetwork(NetworkView view)
+        internal void CheckNetwork(NetworkView view,Func<NetworkPath,bool> leased=null)
         {
             RemoteFault.Require(view.DeviceIndex>0 && !view.OtherEnhancement && !view.UnexpectedDns && NetworkKey==view.Key,
                 "实际网卡、默认出口或 DNS 不符合预期，正在停止。");
@@ -344,16 +354,23 @@ namespace ProxyDock
             RemoteFault.Require(Targets.All(prefix=>paths.Any(r=>r.Prefix==prefix)),"Windows 未安装完整的单地址路由。");
             foreach(var r in paths)
             {
-                if(Targets.Contains(r.Prefix) || subnets.Any(s=>s.Contains(r)) ||
+                if(Targets.Contains(r.Prefix) || (leased!=null && leased(r)) || subnets.Any(s=>s.Contains(r)) ||
                     r.Prefix=="255.255.255.255/32" || r.Prefix=="224.0.0.0/4" || r.Prefix=="ff00::/8" ||
                     Net("fe80::/10").Contains(r) || Net("169.254.0.0/16").Contains(r)) continue;
                 throw new RemoteFault("临时网卡出现额外路由，正在停止。");
             }
             CheckOverlap(view);
         }
+        RouteBinding dynamicBinding;
+        internal void BindDynamic(RouteBinding bound)
+        {
+            RemoteFault.Require(Persistent && bound!=null && dynamicBinding==null,RouteBinding.Invalid);
+            dynamicBinding=bound;
+        }
         internal bool Restored(NetworkView net)
         {
             return net.DeviceIndex==0 && !net.OtherEnhancement && net.Key==NetworkKey &&
+                (dynamicBinding==null || !net.Routes.Any(dynamicBinding.Residual)) &&
                 !net.Routes.Any(r=>r.Length>0 && (targets.Any(r.Covers) || subnets.Any(r.Overlaps)));
         }
     }

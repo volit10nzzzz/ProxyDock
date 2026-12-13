@@ -48,7 +48,7 @@ namespace ProxyDock
             var v=Before();
             v.DeviceIndex=51;
             foreach (var prefix in plan.Targets)
-                v.Routes.Add(new NetworkPath(prefix,51,prefix.Contains(":") ? "::" : "0.0.0.0",0));
+                v.Routes.Add(new NetworkPath(prefix,51,prefix.Contains(":") ? "fd00:abcd::2" : "28.0.0.2",0,71,3));
             v.Routes.Add(new NetworkPath("28.0.0.0/30",51,"0.0.0.0",256));
             v.Routes.Add(new NetworkPath("224.0.0.0/4",51,"0.0.0.0",256));
             v.Routes.Add(new NetworkPath("ff00::/8",51,"::",256));
@@ -254,6 +254,7 @@ namespace ProxyDock
                 if(ConnectedDuringProof)Established=true;
                 return fresh;
             }
+            public string[] ProveAdditional(string[] fresh) { return Prove(fresh); }
             public IRemoteGuard Arm(RemotePreview preview)
             {
                 Opened++;
@@ -456,6 +457,22 @@ namespace ProxyDock
             return io;
         }
 
+        sealed class FakeRouteWriter : IRouteWriter
+        {
+            internal readonly List<string> Accepted=new List<string>();
+            internal int Opened;
+            internal bool Ended,Lost,Wrong;
+            public void Bind(RemotePlan plan,NetworkView network,string identity,Map tun) { Opened++; }
+            public string[] Sync(string[] approved)
+            {
+                if(Lost)throw new RemoteFault("模拟失联");
+                if(Wrong)return new[]{"8.8.8.8"};
+                foreach(string ip in approved)if(!Accepted.Contains(ip))Accepted.Add(ip);
+                return Accepted.ToArray();
+            }
+            public void Dispose() { Ended=true; }
+        }
+
         static void ContinuousLifecycle()
         {
             var run=LongRun(3700000);
@@ -486,6 +503,46 @@ namespace ProxyDock
             uu.Hook=x=>{ x.Uu=true; x.Attempt=true; x.Current=new[]{"1.0.0.1",Pair()[1]}; };
             result=uu.Start(true);
             Check(result.Restored && uu.Now>=155000 && uu.Started==1 && uu.Stopped==1,"UU 进程启动后不自动换路由，不因进程变化立即切网");
+            var parallel=LongRun(50000);
+            parallel.Hook=x=>{ x.Uu=true; x.Attempt=true; x.Established=true; x.Current=new[]{"1.0.0.1",Pair()[1]}; };
+            var added=new FakeRouteWriter();
+            result=RemoteRun.Execute(parallel,parallel.Preview,true,parallel.Cancel.Token,v=>{},null,null,added);
+            Check(result.Restored && parallel.Started==1 && parallel.Stopped==1 && parallel.Proofs>0 &&
+                added.Accepted.Contains("1.0.0.1") && added.Ended && added.Opened==1,
+                "UU 热换址在旧连接存活期间也校验新地址，不重启临时网卡");
+            var delayed=LongRun(20000);
+            delayed.Current=new[]{"1.0.0.1",Pair()[1]};
+            var delayedWriter=new FakeRouteWriter();
+            result=RemoteRun.Execute(delayed,delayed.Preview,true,delayed.Cancel.Token,v=>{},null,null,delayedWriter);
+            Check(result.Verified && result.Restored && delayed.Started==1 && delayed.Plan.Targets.Contains("1.0.0.1/32") &&
+                !delayed.Plan.Targets.Contains("1.1.1.1/32"),"换址授权期间 DNS 轮换，同一内核与配置下采用重新核验的候选");
+            var different=LongRun(20000);
+            different.Identity="other";
+            result=RemoteRun.Execute(different,different.Preview,true,different.Cancel.Token,v=>{},null,null,new FakeRouteWriter());
+            Check(!result.Attempted && different.Started==0,"换址授权期间内核实例变化必须拒绝");
+            var scoped=LongRun(20000);
+            scoped.Plan=RemotePlan.Create(scoped.Tun,new[]{"1.1.1.1"},Before(),-1);
+            result=RemoteRun.Execute(scoped,scoped.Preview,true,scoped.Cancel.Token,v=>{},null,null,new FakeRouteWriter());
+            Check(!result.Attempted && scoped.Started==0,"单栈预览不能在确认后扩张到双栈");
+            foreach(var fault in new[]{new FakeRouteWriter { Lost=true },new FakeRouteWriter { Wrong=true }})
+            {
+                var problem=LongRun(90000);
+                result=RemoteRun.Execute(problem,problem.Preview,true,problem.Cancel.Token,v=>{},null,null,fault);
+                Check(fault.Ended && problem.Started==1 && problem.Stopped==1 && result.Restored && problem.Now<14000,
+                    "换址助手失联或越权回执触发退出和恢复");
+            }
+            var play=LongRun(45000);
+            play.Hook=x=>{ x.Playing=true; x.Uu=true; x.Current=new[]{"1.0.0.1",Pair()[1]}; };
+            var updater=new FakeRouteWriter();
+            result=RemoteRun.Execute(play,play.Preview,true,play.Cancel.Token,v=>{},null,null,updater);
+            Check(play.Started==1 && play.Proofs==0 && updater.Accepted.Count==0 && result.Restored,"识别到对局时不接管新地址");
+            var failedProof=LongRun(51000);
+            failedProof.Hook=parallel.Hook;
+            failedProof.FailProof=true;
+            var empty=new FakeRouteWriter();
+            result=RemoteRun.Execute(failedProof,failedProof.Preview,true,failedProof.Cancel.Token,v=>{},null,null,empty);
+            Check(failedProof.Started==1 && failedProof.Proofs>0 && empty.Accepted.Count==0 && result.Restored &&
+                failedProof.Now>=51000,"动态地址证书失败时保持旧网卡，不授予地址");
             var game=LongRun(155000);
             game.Hook=x=>{ x.Playing=true; x.Attempt=true; x.Current=new[]{"1.0.0.1",Pair()[1]}; };
             result=game.Start(true);
@@ -753,6 +810,7 @@ namespace ProxyDock
         {
             try
             {
+                if(args.Length==3 && args[0]=="--route-lease")return LeaseTests.Peer(args);
                 if(args.Length==1 && args[0].StartsWith("--fake-")) return FakeGuard(args[0]);
                 Console.OutputEncoding = new UTF8Encoding(false);
                 Policy();
@@ -761,6 +819,7 @@ namespace ProxyDock
                 Indicators();
                 ContinuousPolicy();
                 ContinuousLifecycle();
+                LeaseTests.Run();
                 GuardTests();
                 ContinuousGuard();
                 SerializeWrites();
