@@ -10,8 +10,8 @@ using System.Windows.Threading;
 [assembly: AssemblyTitle("ProxyDock")]
 [assembly: AssemblyDescription("为 Windows 应用选择代理并按需启动")]
 [assembly: AssemblyProduct("ProxyDock")]
-[assembly: AssemblyVersion("1.0.0.0")]
-[assembly: AssemblyFileVersion("1.0.0.0")]
+[assembly: AssemblyVersion("1.1.0.0")]
+[assembly: AssemblyFileVersion("1.1.0.0")]
 
 namespace ProxyDock
 {
@@ -31,11 +31,17 @@ namespace ProxyDock
         [STAThread]
         public static int Main(string[] args)
         {
+            if (args.Length==1 && args[0]=="--remote-guard")
+            {
+                int result=RemoteGuard.Run(()=>new WindowsRemote(),null);
+                if(result==3) { try { Console.Out.WriteLine("PD-REJECTED"); Console.Out.Flush(); } catch { } }
+                return result;
+            }
             try
             {
                 if (args.Length == 2 && args[0] == "--launch") return Launch(args[1]);
                 if (args.Length != 0) throw new InvalidOperationException("请直接打开 ProxyDock，或使用它创建的应用快捷方式。");
-                string scope = @"Local\ProxyDock-Desktop-" + WindowsIdentity.GetCurrent().User.Value;
+                string scope = @"Local\ProxyDock-Desktop-1.1-" + WindowsIdentity.GetCurrent().User.Value;
                 bool first;
                 using (var gate = new Mutex(true, scope, out first))
                 using (var signal = new EventWaitHandle(false, EventResetMode.AutoReset, scope + "-focus"))

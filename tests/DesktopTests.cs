@@ -44,6 +44,95 @@ namespace ProxyDock
             Console.WriteLine("RENDER  " + Path.GetFileName(name) + "  " + width + "x" + height);
         }
 
+        static void RemotePanel(Dashboard dashboard)
+        {
+            Assert(dashboard.Window.FindName("Enhance") is Button,"主页面有独立的远程增强入口");
+            var panel=dashboard.RemotePanel();
+            var root=(FrameworkElement)panel.Content;
+            int width=496;
+            root.Measure(new Size(width,900));
+            int height=(int)Math.Ceiling(root.DesiredSize.Height);
+            root.Arrange(new Rect(0,0,width,height));
+            root.UpdateLayout();
+            var check=(Button)panel.FindName("RemoteCheck");
+            var start=(Button)panel.FindName("RemoteStart");
+            var ack=(CheckBox)panel.FindName("RemoteConfirm");
+            Assert(check!=null && check.IsEnabled && !check.IsDefault &&
+                !start.IsEnabled && !start.IsDefault && !ack.IsEnabled && ack.IsChecked==false,"打开菜单不能触发网络，默认禁止开启");
+            Assert(start.Content.ToString().Contains("90 秒"),"默认最短时长");
+            var image=new RenderTargetBitmap(width,height,96,96,PixelFormats.Pbgra32);
+            image.Render(root);
+            var enc=new PngBitmapEncoder();
+            enc.Frames.Add(BitmapFrame.Create(image));
+            using(var file=File.Create("out/remote.png"))enc.Save(file);
+            Console.WriteLine("RENDER  remote.png  "+width+"x"+height);
+            check.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+            Assert(!start.IsEnabled && !ack.IsEnabled,"演示模式无法接触真实网卡");
+            panel.Close();
+        }
+
+        static void WaitUI(Func<bool> done)
+        {
+            var frame=new DispatcherFrame();
+            var watch=System.Diagnostics.Stopwatch.StartNew();
+            var t=new DispatcherTimer { Interval=TimeSpan.FromMilliseconds(15) };
+            t.Tick+=delegate{ if(done() || watch.ElapsedMilliseconds>5500) frame.Continue=false; };
+            t.Start();
+            Dispatcher.PushFrame(frame);
+            t.Stop();
+            if(!done())throw new Exception("模拟界面超时");
+        }
+
+        static void RemoteFlow(bool close,bool fail)
+        {
+            var original=System.Threading.SynchronizationContext.Current;
+            System.Threading.SynchronizationContext.SetSynchronizationContext(new DispatcherSynchronizationContext());
+            try
+            {
+                var dashboard=new Dashboard(null,new Settings(),true);
+                var io=new RemoteTests.StandIn { Interactive=true, FailStop=fail };
+                var panel=dashboard.RemotePanel(io);
+                var check=(Button)panel.FindName("RemoteCheck");
+                var start=(Button)panel.FindName("RemoteStart");
+                var ack=(CheckBox)panel.FindName("RemoteConfirm");
+                var status=(TextBlock)panel.FindName("RemoteStatus");
+                var longer=(RadioButton)panel.FindName("RemoteLonger");
+                bool closed=false;
+                panel.Closed+=delegate{closed=true;};
+                Click(check);
+                WaitUI(()=>check.IsEnabled);
+                Assert(ack.IsEnabled && !start.IsEnabled && io.Started==0,"面板只读预览不启动增强");
+                ack.IsChecked=true;
+                Assert(start.IsEnabled,"面板勾选后才允许限时开启");
+                longer.IsChecked=true;
+                Assert(!start.IsEnabled && ack.IsChecked==false && !ack.IsEnabled &&
+                    start.Content.ToString().Contains("10 分钟"),"面板调整时长使旧授权失效");
+                Click(check);
+                WaitUI(()=>check.IsEnabled);
+                ack.IsChecked=true;
+                Click(start);
+                WaitUI(()=>status.Text.Contains("Windows"));
+                Assert(io.Started==1 && io.Plan.Duration==600 && !check.IsEnabled && start.IsEnabled &&
+                    !ack.IsEnabled && !longer.IsEnabled,"面板运行期间只允许停止");
+                if(close)panel.Close();else Click(start);
+                WaitUI(()=>check.IsEnabled || closed);
+                if(fail)
+                {
+                    Assert(!closed && start.Visibility==Visibility.Collapsed && status.Text.Contains("无法确认"),
+                        "面板恢复失败时显示明确警告并禁止再次开启");
+                    io.FailStop=false;
+                    Click(check);
+                    WaitUI(()=>check.IsEnabled);
+                    Assert(status.Text.Contains("已恢复") && !start.IsEnabled && io.Started==1,
+                        "面板仅针对原标记重试恢复");
+                }
+                else Assert(closed==close && io.Stopped==1 && !start.IsEnabled && !ack.IsEnabled,
+                    close ? "面板关窗先停止再退出" : "面板立即停止后需要重新预览");
+                if(!closed)panel.Close();
+            }
+            finally { System.Threading.SynchronizationContext.SetSynchronizationContext(original); }
+        }
+
         static void Demo()
         {
             var s = new Snapshot { SystemProxy = true, Time = DateTime.Today.AddHours(10).AddMinutes(25) };
@@ -67,6 +156,10 @@ namespace ProxyDock
             Assert(((StackPanel)w.FindName("Entries")).Children.Count==3,"多入口列表");
             Assert(((StackPanel)w.FindName("Apps")).Children.Count==6,"自动应用和已保存分配合并");
             Assert(((TextBlock)w.FindName("BestAddress")).Text==entry.Endpoint.Url,"推荐地址");
+            RemotePanel(view);
+            RemoteFlow(false,false);
+            RemoteFlow(true,false);
+            RemoteFlow(false,true);
             Render(view,1152,813,"out/demo.png");
             Render(view,970,592,"out/compact.png");
             ((TextBox)w.FindName("Search")).Text = "ChatGPT";

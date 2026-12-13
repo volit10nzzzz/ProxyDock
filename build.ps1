@@ -17,7 +17,7 @@ try {
     }
     $base = @('/nologo','/utf8output','/codepage:65001','/optimize+','/platform:anycpu','/warn:4','/warnaserror+')
     $refs = @('/r:System.Drawing.dll','/r:System.Runtime.Serialization.dll','/r:Microsoft.CSharp.dll',
-        '/r:System.Xaml.dll',"/r:$framework\WPF\WindowsBase.dll","/r:$framework\WPF\PresentationCore.dll",
+        '/r:System.Web.Extensions.dll','/r:System.ServiceProcess.dll','/r:System.Xaml.dll',"/r:$framework\WPF\WindowsBase.dll","/r:$framework\WPF\PresentationCore.dll",
         "/r:$framework\WPF\PresentationFramework.dll")
     & $csc @base /target:exe /out:out\Icon.exe /r:System.Drawing.dll tools\Icon.cs
     if ($LASTEXITCODE -ne 0) { throw '图标生成程序编译失败。' }
@@ -33,9 +33,13 @@ try {
         if ($LASTEXITCODE -ne 0) { throw '核心测试编译失败。' }
         & .\out\CoreTests.exe
         if ($LASTEXITCODE -ne 0) { throw '核心测试未通过。' }
+        & $csc @base @refs /target:exe /out:out\RemoteTests.exe /main:ProxyDock.RemoteTests @files tests\RemoteTests.cs
+        if ($LASTEXITCODE -ne 0) { throw '增强模式测试编译失败。' }
+        & .\out\RemoteTests.exe --packaged .\out\ProxyDock.exe
+        if ($LASTEXITCODE -ne 0) { throw '增强模式离线检查未通过。' }
     }
     if ($Test -or $LocalCheck) {
-        & $csc @base @refs @resources /target:exe /out:out\DesktopTests.exe /main:ProxyDock.DesktopTests @files tests\DesktopTests.cs
+        & $csc @base @refs @resources /target:exe /out:out\DesktopTests.exe /main:ProxyDock.DesktopTests @files tests\DesktopTests.cs tests\RemoteTests.cs
         if ($LASTEXITCODE -ne 0) { throw '界面检查编译失败。' }
         if ($Test) {
             if ($FormsTest) { & .\out\DesktopTests.exe --forms }

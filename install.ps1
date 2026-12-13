@@ -1,5 +1,5 @@
 ﻿[CmdletBinding()]
-param()
+param([switch]$SideBySide)
 $ErrorActionPreference = 'Stop'
 Set-StrictMode -Version Latest
 $binary = Join-Path $PSScriptRoot 'dist\ProxyDock.exe'
@@ -8,22 +8,40 @@ $local = [Environment]::GetFolderPath('LocalApplicationData')
 $desktop = [Environment]::GetFolderPath('DesktopDirectory')
 if (!$local -or !$desktop) { throw '找不到当前用户的程序目录或桌面。' }
 $programs = Join-Path $local 'Programs'
-$target = Join-Path $programs 'ProxyDock'
+$base = Join-Path $programs 'ProxyDock'
+$target = $base
+$dev = Get-Item -LiteralPath $binary
+if ($dev.VersionInfo.ProductName -cne 'ProxyDock' -or $dev.VersionInfo.FileVersion -notmatch '^\d+\.\d+\.\d+\.\d+$' -or
+    ($dev.Attributes -band [IO.FileAttributes]::ReparsePoint)) { throw '构建输出不符合预期。' }
+$hash = (Get-FileHash -Algorithm SHA256 -LiteralPath $binary).Hash
+if ($SideBySide) {
+    $target = Join-Path $base ('v' + $dev.VersionInfo.FileVersion + '-' + $hash.Substring(0,12))
+}
 $exe = Join-Path $target 'ProxyDock.exe'
 $link = Join-Path $desktop 'ProxyDock.lnk'
-foreach ($path in @($programs,$target,$exe,$link)) {
+foreach ($path in @($programs,$base,$target,$exe,$link)) {
     if ((Test-Path -LiteralPath $path) -and ((Get-Item -LiteralPath $path -Force).Attributes -band [IO.FileAttributes]::ReparsePoint)) {
         throw '目标位置是文件系统链接，已停止安装。'
     }
 }
-$dev = Get-Item -LiteralPath $binary
-if ($dev.VersionInfo.ProductName -cne 'ProxyDock') { throw '构建输出不符合预期。' }
 $wsh = New-Object -ComObject WScript.Shell
 $shortcut = $wsh.CreateShortcut($link)
+$upgrade = $false
+$oldHash = $null
 if ((Test-Path -LiteralPath $link) -and ($shortcut.TargetPath -ne $exe -or $shortcut.Arguments)) {
-    throw '桌面已有同名快捷方式指向其他目标，已保留原文件。'
+    $old = $shortcut.TargetPath
+    if (!$SideBySide -or !$old -or $shortcut.Arguments -or
+        $shortcut.Description -cne '发现本机代理，按应用分配与启动' -or
+        $old -notmatch ('^' + [regex]::Escape($base) + '\\(?:v\d+\.\d+\.\d+\.\d+-[A-F0-9]{12}\\)?ProxyDock\.exe$') -or
+        !(Test-Path -LiteralPath $old -PathType Leaf) -or
+        ((Get-Item -LiteralPath (Split-Path $old) -Force).Attributes -band [IO.FileAttributes]::ReparsePoint) -or
+        ((Get-Item -LiteralPath $old -Force).Attributes -band [IO.FileAttributes]::ReparsePoint) -or
+        (Get-Item -LiteralPath $old).VersionInfo.ProductName -cne 'ProxyDock') {
+        throw '桌面已有同名快捷方式指向其他目标，已保留原文件。'
+    }
+    $oldHash = (Get-FileHash -Algorithm SHA256 -LiteralPath $link).Hash
+    $upgrade = $true
 }
-$hash = (Get-FileHash -Algorithm SHA256 -LiteralPath $binary).Hash
 if (Test-Path -LiteralPath $exe) {
     if ((Get-FileHash -Algorithm SHA256 -LiteralPath $exe).Hash -ne $hash) {
         throw '安装目录已存在另一版本。请先关闭程序，将旧版本备份到其他位置后重试。'
@@ -34,7 +52,15 @@ else {
     [IO.File]::Copy($binary, $exe, $false)
 }
 if ((Get-FileHash -LiteralPath $exe -Algorithm SHA256).Hash -ne $hash) { throw '程序文件校验失败。' }
-if (!(Test-Path -LiteralPath $link)) {
+if ($upgrade) {
+    $previous = Join-Path $target 'ProxyDock-previous.lnk'
+    if ((Test-Path -LiteralPath $previous) -and (((Get-Item -LiteralPath $previous -Force).Attributes -band [IO.FileAttributes]::ReparsePoint) -or
+        (Get-FileHash -LiteralPath $previous -Algorithm SHA256).Hash -ne $oldHash)) { throw '请先核实已有快捷方式备份。' }
+    if (!(Test-Path -LiteralPath $previous)) { [IO.File]::Copy($link, $previous, $false) }
+    if ((Get-FileHash -LiteralPath $previous -Algorithm SHA256).Hash -ne $oldHash -or
+        (Get-FileHash -LiteralPath $link -Algorithm SHA256).Hash -ne $oldHash) { throw '原快捷方式发生变化，未更新入口。' }
+}
+if ($upgrade -or !(Test-Path -LiteralPath $link)) {
     $shortcut.TargetPath = $exe
     $shortcut.WorkingDirectory = $target
     $shortcut.Description = '发现本机代理，按应用分配与启动'
@@ -43,4 +69,5 @@ if (!(Test-Path -LiteralPath $link)) {
 }
 $verify = $wsh.CreateShortcut($link)
 if (!(Test-Path -LiteralPath $link) -or $verify.TargetPath -ne $exe -or $verify.Arguments) { throw '快捷方式校验失败。' }
-Write-Output '已为当前用户安装 ProxyDock，并核对桌面快捷方式。'
+Write-Output ('已为当前用户安装 ProxyDock ' + $dev.VersionInfo.FileVersion + '，并核对桌面快捷方式。')
+if ($upgrade) { Write-Output '已保留旧程序和原快捷方式备份。现有应用分配和已打开的窗口保持不变。' }

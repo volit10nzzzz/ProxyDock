@@ -164,6 +164,14 @@
               <TextBlock Text="刷新" Margin="7,0,1,0" VerticalAlignment="Center"/>
             </StackPanel>
           </Button>
+          <Button x:Name="Enhance" Margin="10,0,0,0" Style="{StaticResource Button}" Foreground="#087B70"
+                  Background="#EFFAF7" BorderBrush="#BEE5DC" ToolTip="ChatGPT 远程连接增强 · 先只读检查，默认不开启">
+            <StackPanel Orientation="Horizontal">
+              <Path Data="M2,3 H16 V13 H2 Z M6,17 H12 M9,13 V17 M5,8 H7 L9,5 L11,10 L12,8 H14"
+                    Stroke="#087B70" StrokeThickness="1.4" StrokeLineJoin="Round" Width="18" Height="20" Stretch="None"/>
+              <TextBlock Text="远程增强" Margin="7,0,1,0" VerticalAlignment="Center"/>
+            </StackPanel>
+          </Button>
           <Button x:Name="Help" Content="使用说明" Margin="10,0,0,0" Style="{StaticResource Ghost}"/>
         </StackPanel>
       </DockPanel>
@@ -308,9 +316,9 @@
       </Border>
     </Grid>
     <DockPanel Grid.Row="3" Margin="32,0" VerticalAlignment="Center">
-      <TextBlock DockPanel.Dock="Right" Margin="14,0,0,0" FontSize="12" FontWeight="SemiBold" Foreground="#66798D" Text="ProxyDock   1.0"/>
+      <TextBlock DockPanel.Dock="Right" Margin="14,0,0,0" FontSize="12" FontWeight="SemiBold" Foreground="#66798D" Text="ProxyDock   1.1"/>
       <Ellipse x:Name="NoticeDot" Width="6" Height="6" Fill="#6F899A" VerticalAlignment="Center" Margin="0,0,9,0"/>
-      <TextBlock x:Name="Notice" FontSize="12" Foreground="#526980" TextTrimming="CharacterEllipsis" Text="仅影响由 ProxyDock 启动的应用。系统代理、虚拟网卡和游戏设置保持原样。"/>
+      <TextBlock x:Name="Notice" FontSize="12" Foreground="#526980" TextTrimming="CharacterEllipsis" Text="普通分配仅作用于应用启动。远程增强需要单独检查和确认。"/>
     </DockPanel>
   </Grid>
 </Window>

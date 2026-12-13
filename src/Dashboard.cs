@@ -52,6 +52,7 @@ namespace ProxyDock
             Bind("AddApp",()=>PickApplication(null));
             Bind("AssignEntry",()=> { var current = CurrentEntry(); if (current!=null) PickApplication(current); });
             Bind("Help",ShowHelp);
+            Bind("Enhance",()=>RemotePanel().ShowDialog());
             Bind("Test",TestMenu);
             Bind("MoreEntry",EntryMenu);
             Bind("Copy",() => {
@@ -114,6 +115,11 @@ namespace ProxyDock
 
         void Status(string message, bool alert)
         {
+            if(pendingPlan!=null)
+            {
+                message="远程增强恢复结果待核对，请重新打开「远程增强」。";
+                alert=true;
+            }
             var block = Get<TextBlock>("Notice");
             block.Text = message;
             block.ToolTip = message;
@@ -190,7 +196,7 @@ namespace ProxyDock
             Get<TextBlock>("LastScan").ToolTip = "每 8 秒刷新一次。按 F5 可立即刷新。";
             if (DateTime.Now >= noticeUntil)
             {
-                string line = "仅影响由 ProxyDock 启动的应用。系统代理、虚拟网卡和游戏设置保持原样。";
+                string line = "普通分配仅作用于应用启动。远程增强需要单独检查和确认。";
                 if (snapshot.Pac) line = "检测到 Windows 自动配置脚本。ProxyDock 不执行脚本，也不展开其代理列表。";
                 if (snapshot.Skipped) line = "已略过无法识别或可能包含凭据的地址。只接受不带账号和密码的代理入口。";
                 if (snapshot.Partial) line = "部分来源无法读取，当前显示已发现的代理。也可以手动添加。";

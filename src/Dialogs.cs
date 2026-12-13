@@ -70,7 +70,7 @@ namespace ProxyDock
             form.Window = new Window {
                 Icon = window.Icon, Title = title + "   ·   ProxyDock", Width = 494, SizeToContent = SizeToContent.Height,
                 MaxHeight = Math.Max(360, SystemParameters.WorkArea.Height - 42),
-                WindowStartupLocation = WindowStartupLocation.CenterOwner, Owner = window, ResizeMode = ResizeMode.NoResize,
+                WindowStartupLocation = WindowStartupLocation.CenterOwner, Owner = window.IsLoaded ? window : null, ResizeMode = ResizeMode.NoResize,
                 Background = Brushes.White, Foreground = window.Foreground, FontFamily = window.FontFamily, FontSize = 13,
                 ShowInTaskbar = false, UseLayoutRounding = true, Opacity = window.Opacity, ShowActivated = window.Opacity > 0,
                 Content = new ScrollViewer { Content = root, VerticalScrollBarVisibility = ScrollBarVisibility.Auto,
@@ -361,9 +361,12 @@ namespace ProxyDock
             f.Note("单实例应用需手动完全退出，关闭窗口后有时仍会留在托盘。已打开的应用不受影响。UU 和游戏继续从原入口打开。");
             f.Title("04    如何判断是否生效");
             f.Note("「监听中」只证明端口被占用。「连接测试」可选本地协议检查或向指定站点发送一次 HTTPS 请求，后者仅在确认后发起。「已连代理」只统计同名进程当前连到该地址的 TCP 连接，短连接可能错过。");
-            f.Note("软件可忽略环境变量或自行联网。ChatGPT 远程、独立服务、UDP 等仍需各自验证。这里不启用虚拟网卡，也不保证每条连接都走代理。");
+            f.Note("应用可能忽略代理设置或自行联网。独立服务、远程控制和 UDP 仍需分别验证。");
+            f.Title("05    ChatGPT 远程连接增强");
+            f.Note("如果普通对话正常，连接其他设备却一直卡在初始化，可以等游戏结束后点「远程增强」。先做只读检查，确认后再限时开启。开启时会临时调整 Windows 到指定地址的路由，共用地址的程序也可能受影响。");
+            f.Note("第一次建议选 90 秒。开启后回到 ChatGPT，在远程设备上完成一次新的只读操作。用完立即停止，并确认恢复结果。");
             f.Title("隐私与还原");
-            f.Note("配置保存在 %LOCALAPPDATA%\\ProxyDock\\settings.json。软件不改系统代理、节点、DNS、路由和开机启动。退出目标应用，再用原图标打开即可恢复原启动方式。");
+            f.Note("配置保存在 %LOCALAPPDATA%\\ProxyDock\\settings.json。普通分配不改系统代理、节点、DNS、路由和开机启动。退出目标应用，再用原图标打开即可恢复原启动方式。");
             f.Actions.Children[0].Visibility = Visibility.Collapsed;
             CommitOnClick(f,()=>{});
             f.Window.ShowDialog();
