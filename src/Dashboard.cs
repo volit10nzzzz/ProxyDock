@@ -53,6 +53,17 @@ namespace ProxyDock
             Bind("AssignEntry",()=> { var current = CurrentEntry(); if (current!=null) PickApplication(current); });
             Bind("Help",ShowHelp);
             Bind("Enhance",OpenRemote);
+            Bind("CodexStart",OpenQuick);
+            // 矮屏留出完整的第一行入口和应用。只收起辅助提示，不收起状态和停止入口。
+            Get<Grid>("Surface").SizeChanged+=(s,e)=>{
+                bool small=e.NewSize.Height<705;
+                Get<Border>("TopArea").Height=small?54:66;
+                Get<Border>("SummaryArea").Height=small?80:104;
+                Get<Border>("SummaryArea").Margin=small?Space(28,9,28,8):Space(28,16,28,11);
+                Get<Border>("QuickArea").Height=small?58:69;
+                Get<Border>("AssignHint").Visibility=small?Visibility.Collapsed:Visibility.Visible;
+                Get<TextBlock>("BestHint").Visibility=small?Visibility.Collapsed:Visibility.Visible;
+            };
             Bind("Test",TestMenu);
             Bind("MoreEntry",EntryMenu);
             Bind("Copy",() => {
@@ -83,7 +94,10 @@ namespace ProxyDock
                 timer.Start();
             };
             timer.Tick += (s,e) => { if (window.IsVisible && window.WindowState != WindowState.Minimized && window.IsEnabled) Scan(false); };
-            window.Closed += (s,e) => { timer.Stop(); closed = true; };
+            window.Closed += (s,e) => {
+                timer.Stop(); closed = true;
+                if(connecting!=null)connecting.Cancel();
+            };
         }
 
         T Get<T>(string name) where T : class { return (T)window.FindName(name); }
@@ -182,6 +196,7 @@ namespace ProxyDock
         {
             snapshot = value;
             var best = snapshot.Recommended;
+            ShowWorkLink(value);
             bool ready = best != null;
             Get<TextBlock>("BestName").Text = ready ? String.IsNullOrEmpty(best.Label) ? "Clash" : best.Name : "等待 Clash 启动";
             Get<TextBlock>("BestAddress").Text = ready ? best.Endpoint.Url : "";

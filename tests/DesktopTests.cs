@@ -132,11 +132,22 @@ namespace ProxyDock
                 {
                     Assert(!closed && start.Visibility==Visibility.Collapsed && status.Text.Contains("无法确认"),
                         "面板恢复失败时显示明确警告并禁止再次开启");
+                    bool ownerClosed=false;
+                    dashboard.Window.Closed+=delegate{ownerClosed=true;};
+                    panel.Close();
+                    dashboard.Window.Close();
+                    Assert(!closed && !ownerClosed && !dashboard.ReleaseFinishedPanel() &&
+                        dashboard.RemotePanel(io)==panel && status.Text.Contains("无法确认"),
+                        "待恢复时子窗和主窗都不能误销毁唯一的核对依据");
                     io.FailStop=false;
                     Click(check);
                     WaitUI(()=>check.IsEnabled);
                     Assert(status.Text.Contains("已恢复") && !start.IsEnabled && io.Started==1,
                         "面板仅针对原标记重试恢复");
+                    Assert(dashboard.ReleaseFinishedPanel() && closed,
+                        "恢复核实后允许正常退出，下一次启动需要新检查");
+                    dashboard.Window.Close();
+                    Assert(ownerClosed,"恢复核实后解除主窗口退出保护");
                 }
                 else Assert(closed==close && io.Stopped==1 && !start.IsEnabled && !ack.IsEnabled,
                     close ? "面板关窗先停止再退出" : "面板立即停止后需要重新预览");
@@ -157,21 +168,61 @@ namespace ProxyDock
                 var check=(Button)panel.FindName("RemoteCheck");
                 var start=(Button)panel.FindName("RemoteStart");
                 var hide=(Button)panel.FindName("RemoteMinimize");
+                var status=(TextBlock)panel.FindName("RemoteStatus");
                 var ack=(CheckBox)panel.FindName("RemoteConfirm");
                 ((CheckBox)panel.FindName("RemoteIndicator")).IsChecked=false;
                 Click(check);
                 WaitUI(()=>check.IsEnabled);
                 Assert(!start.IsEnabled && ack.IsEnabled,"持续模式预检不隐式授权");
+                Assert(!d.ReleaseFinishedPanel() && d.RemotePanel(io)==panel,
+                    "快捷重入保留手工预览，不能把它转成授权");
                 ack.IsChecked=true;
                 Click(start);
                 WaitUI(()=>hide.IsEnabled);
                 Assert(io.Plan.Persistent && io.Started==1 && io.Stopped==0 && start.Content.ToString()=="立即停止",
                     "持续模式可收起，运行时有明确停止入口");
-                bool closed=false;
+                bool closed=false,disposed=false;
                 d.Window.Closed+=delegate{closed=true;};
+                panel.Closed+=delegate{disposed=true;};
+                Assert(((TextBlock)d.Window.FindName("RouteState")).Text.Contains("运行") &&
+                    ((TextBlock)d.Window.FindName("MacState")).Text.Contains("关闭"),
+                    "持续模式状态独立显示，关闭握手显示后不沿用旧结果");
+                panel.Opacity=0;
+                panel.ShowActivated=false;
+                panel.Show();
+                panel.Close();
+                WaitUI(()=>!panel.IsVisible);
+                Assert(!disposed && io.Stopped==0 && io.Signalled==0 && hide.IsEnabled &&
+                    start.Content.ToString()=="立即停止","持续模式关面板保留同一会话和停止入口");
+                Assert(!d.ReleaseFinishedPanel() && d.RemotePanel(io)==panel && io.Started==1 && !check.IsEnabled,
+                    "重复进入复用同一面板，不重复授权、重建或开启第二次");
                 d.Window.Close();
-                WaitUI(()=>closed);
-                Assert(io.Stopped==1 && io.Signalled==1,"关闭主界面也会等待本次恢复完成");
+                Assert(!closed && io.Stopped==0 && d.Window.WindowState==WindowState.Minimized,
+                    "持续模式主窗口关闭仅最小化，防止误断开");
+                Click(start);
+                WaitUI(()=>check.IsEnabled);
+                Assert(io.Stopped==1 && io.Signalled==1 && status.Text.Contains("停止"),
+                    "明确停止只恢复一次");
+                Assert(((TextBlock)d.Window.FindName("RouteState")).Text.Contains("恢复") &&
+                    ((TextBlock)d.Window.FindName("MacState")).Text.Contains("结束"),
+                    "核实撤销后主界面不再显示开启或远端成功");
+                Assert(d.ReleaseFinishedPanel() && disposed,"停止核实后再次双击可释放旧面板");
+                var nextIo=new RemoteTests.StandIn { Interactive=true,StopAt=100000 };
+                var next=d.RemotePanel(nextIo);
+                Assert(next!=panel && !((CheckBox)next.FindName("RemoteConfirm")).IsChecked.Value &&
+                    !((Button)next.FindName("RemoteStart")).IsEnabled,"再次启动创建全新面板，不沿用旧预览、勾选或许可");
+                Click((Button)next.FindName("RemoteCheck"));
+                WaitUI(()=>((Button)next.FindName("RemoteCheck")).IsEnabled);
+                ((CheckBox)next.FindName("RemoteConfirm")).IsChecked=true;
+                Click((Button)next.FindName("RemoteStart"));
+                WaitUI(()=>((Button)next.FindName("RemoteMinimize")).IsEnabled);
+                Assert(io.Started==1 && io.Stopped==1 && nextIo.Started==1,
+                    "一次明确的再次开启只建立一次新会话");
+                Click((Button)next.FindName("RemoteStart"));
+                WaitUI(()=>((Button)next.FindName("RemoteCheck")).IsEnabled);
+                next.Close();
+                d.Window.Close();
+                Assert(disposed && closed,"停止后窗口正常退出");
             }
             finally { System.Threading.SynchronizationContext.SetSynchronizationContext(original); }
         }
@@ -179,6 +230,7 @@ namespace ProxyDock
         static void Demo()
         {
             var s = new Snapshot { SystemProxy = true, Time = DateTime.Today.AddHours(10).AddMinutes(25) };
+            s.Codex=new CodexLink { App=3,Running=true,Work=2,HasWorker=true };
             var entry = Item(s, "http://127.0.0.1:7890", "Clash Verge","Clash 配置",true,false);
             entry.ConfiguredPort = true;
             entry.Sources.Add("Windows");
@@ -204,8 +256,20 @@ namespace ProxyDock
             RemoteFlow(true,false);
             RemoteFlow(false,true);
             OngoingPanel();
+            Assert(w.FindName("WorkState") is TextBlock && w.FindName("MacState") is TextBlock &&
+                w.FindName("RouteState") is TextBlock && w.FindName("CodexStart") is Button,
+                "首页将后台代理、远端握手和路由状态分开");
+            Assert(((TextBlock)w.FindName("MacState")).Text.Contains("未观测") &&
+                !((TextBlock)w.FindName("RouteState")).Text.Contains("运行"),
+                "首次打开无访问、无远端成功推断");
             Render(view,1152,813,"out/demo.png");
             Render(view,970,592,"out/compact.png");
+            Assert(((ScrollViewer)w.FindName("AppScroll")).ViewportHeight>=130 &&
+                ((ScrollViewer)w.FindName("EntryScroll")).ViewportHeight>=95,
+                "最小窗口的入口和应用有足够的可滚动高度");
+            Render(view,1152,813,"out/expanded.png");
+            Assert(((Border)w.FindName("AssignHint")).IsVisible || ((Border)w.FindName("AssignHint")).Visibility==Visibility.Visible,
+                "恢复正常窗口后重新显示提示");
             ((TextBox)w.FindName("Search")).Text = "ChatGPT";
             Assert(((StackPanel)w.FindName("Apps")).Children.Count==1,"应用筛选");
             ((TextBox)w.FindName("Search")).Clear();

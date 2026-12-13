@@ -10,8 +10,8 @@ using System.Windows.Threading;
 [assembly: AssemblyTitle("ProxyDock")]
 [assembly: AssemblyDescription("为 Windows 应用选择代理并按需启动")]
 [assembly: AssemblyProduct("ProxyDock")]
-[assembly: AssemblyVersion("1.3.0.0")]
-[assembly: AssemblyFileVersion("1.3.0.0")]
+[assembly: AssemblyVersion("1.4.1.0")]
+[assembly: AssemblyFileVersion("1.4.1.0")]
 
 namespace ProxyDock
 {
@@ -41,29 +41,38 @@ namespace ProxyDock
             try
             {
                 if (args.Length == 2 && args[0] == "--launch") return Launch(args[1]);
-                if (args.Length != 0) throw new InvalidOperationException("请直接打开 ProxyDock，或使用它创建的应用快捷方式。");
-                string scope = @"Local\ProxyDock-Desktop-1.3-" + WindowsIdentity.GetCurrent().User.Value;
+                bool quick=CodexLink.Quick(args);
+                // 在任何窗口激活前检查，避免快捷入口从受保护的对局抢走前台。
+                if(quick && WindowsNetwork.ProtectedActivity())return 0;
+                if (args.Length != 0 && !quick) throw new InvalidOperationException("请直接打开 ProxyDock，或使用它创建的应用快捷方式。");
+                string scope = @"Local\ProxyDock-Desktop-1.4.1-" + WindowsIdentity.GetCurrent().User.Value;
                 bool first;
                 using (var gate = new Mutex(true, scope, out first))
                 using (var signal = new EventWaitHandle(false, EventResetMode.AutoReset, scope + "-focus"))
+                using (var link = new EventWaitHandle(false, EventResetMode.AutoReset, scope + "-codex"))
                 {
-                    if (!first) { signal.Set(); return 0; }
+                    if (!first) { (quick?link:signal).Set(); return 0; }
                     var store = new SettingsFile(SettingsFile.DefaultPath);
                     var value = store.Read();
                     var application = new Application { ShutdownMode = ShutdownMode.OnMainWindowClose };
                     var dashboard = new Dashboard(store,value,false);
                     var main = dashboard.Window;
-                    var watcher = ThreadPool.RegisterWaitForSingleObject(signal,(state,timedOut) =>
+                    if(quick)main.Loaded+=delegate{dashboard.OpenQuick();};
+                    WaitOrTimerCallback wake=(state,timedOut) =>
                     {
                         if (main.Dispatcher.HasShutdownStarted) return;
                         main.Dispatcher.BeginInvoke(new Action(() =>
                         {
+                            if((bool)state && WindowsNetwork.ProtectedActivity())return;
                             if (main.WindowState == WindowState.Minimized) main.WindowState = WindowState.Normal;
                             main.Activate();
+                            if((bool)state)dashboard.OpenQuick();
                         }));
-                    }, null, Timeout.Infinite, false);
+                    };
+                    var watcher=ThreadPool.RegisterWaitForSingleObject(signal,wake,false,Timeout.Infinite,false);
+                    var starter=ThreadPool.RegisterWaitForSingleObject(link,wake,true,Timeout.Infinite,false);
                     try { return application.Run(main); }
-                    finally { watcher.Unregister(null); gate.ReleaseMutex(); }
+                    finally { watcher.Unregister(null);starter.Unregister(null);gate.ReleaseMutex(); }
                 }
             }
             catch (Exception ex)

@@ -132,6 +132,45 @@ namespace ProxyDock
             Check(File.ReadAllText(path) == "{", "原始损坏文件保留");
         }
 
+        static void WorkSignals()
+        {
+            Check(CodexLink.Quick(new[]{"--codex"}) && !CodexLink.Quick(new[]{"--codex","extra"}) &&
+                !CodexLink.Quick(new[]{"--launch"}) && !CodexLink.Quick(new string[0]),"快捷启动参数固定，不接受目标或外部配置");
+            var addr=Endpoint.Parse("http://127.0.0.1:7890");
+            var other=Endpoint.Parse("http://127.0.0.1:7800");
+            var rows=new[]{new PortRow {Remote=IPAddress.Loopback,RemotePort=7890,Pid=11},
+                new PortRow {Remote=IPAddress.Loopback,RemotePort=7890,Pid=11,Connecting=true},
+                new PortRow {Remote=IPAddress.Loopback,RemotePort=7890,Pid=12},
+                new PortRow {Remote=IPAddress.Loopback,RemotePort=7890,Pid=12,Listen=true},
+                new PortRow {Remote=IPAddress.Loopback,RemotePort=7890,Pid=5},
+                new PortRow {Remote=IPAddress.Loopback,RemotePort=7800,Pid=12}};
+            var state=CodexLink.Measure(rows,new[]{11},new[]{12},addr);
+            Check(state.App==1 && state.Work==1 && state.Running && state.HasWorker,"区分客户端、后台、其他应用和等待建立的连接");
+            Check(CodexLink.Measure(rows,new int[0],new[]{12},other).Work==1 &&
+                CodexLink.Measure(rows,new[]{11},new int[0],null).Work==0,"找不到代理时不会显示已连接");
+            Check(!CodexLink.CanStart(true,false,false) && !CodexLink.CanStart(false,true,false) &&
+                !CodexLink.CanStart(false,false,true) && CodexLink.CanStart(false,false,false),
+                "对局、另一操作或待恢复均禁止快速启动");
+            Check(!CodexLink.CanLaunch(0,2) && !CodexLink.CanLaunch(1,1) && CodexLink.CanLaunch(0,0),
+                "已有桌面进程、进程身份不明均不重复启动");
+            var store=@"C:\Program Files\WindowsApps\OpenAI.Codex_1.2.3.4_x64__2p2nqsd0c76g0\app\ChatGPT.exe";
+            Check(CodexLink.PackagePath(store,@"C:\Program Files","ChatGPT.exe") &&
+                CodexLink.PackagePath(store.Replace("ChatGPT.exe",@"resources\codex.exe"),@"C:\Program Files",@"resources\codex.exe") &&
+                !CodexLink.PackagePath(store.Replace("OpenAI.Codex_","OpenAI.Codex_Fake_"),@"C:\Program Files","ChatGPT.exe") &&
+                !CodexLink.PackagePath(store.Replace("WindowsApps",@"Tmp\WindowsApps"),@"C:\Program Files","ChatGPT.exe"),
+                "精确识别商店版本和后台路径，不把同名程序计入连接");
+            var family="OpenAI.Codex_2p2nqsd0c76g0";
+            var fields=Encoding.Unicode.GetBytes(family+"\0"+family+"!App\0"+store+"\0"+"0\0");
+            var data=new byte[12+fields.Length];
+            BitConverter.GetBytes(0x8000001bU).CopyTo(data,0);
+            BitConverter.GetBytes((ushort)(data.Length-8)).CopyTo(data,4);
+            fields.CopyTo(data,12);
+            Check(CodexLink.MatchAlias(data,data.Length,store) && !CodexLink.MatchAlias(data,data.Length-1,store) &&
+                !CodexLink.MatchAlias(data,data.Length,store+".fake"),"商店别名校验路径和记录长度");
+            data[0]=0;
+            Check(!CodexLink.MatchAlias(data,data.Length,store),"普通文件或其他重解析记录不能作为正式别名");
+        }
+
         static void LaunchAndObserve(string temp)
         {
             var file = typeof(CoreTests).Assembly.Location;
@@ -289,6 +328,7 @@ namespace ProxyDock
                 Addresses();
                 Persistence(temp);
                 LaunchAndObserve(temp);
+                WorkSignals();
                 DesktopActions(temp);
                 ChildForwards();
                 Loopback();

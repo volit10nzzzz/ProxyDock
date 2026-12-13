@@ -17,6 +17,7 @@ namespace ProxyDock
     internal interface IRemoteIO
     {
         long Milliseconds { get; }
+        bool ProtectedActivity();
         RemotePreview Check(int duration,string device);
         Map Read(bool strict);
         NetworkView State(string device,bool includeTcp);
@@ -171,6 +172,9 @@ namespace ProxyDock
                             var fresh=RemotePlan.Create(io.Read(true),selected,finalView,plan.Duration,plan.Device);
                             RemoteFault.Require(plan.SameProposal(fresh),Changed);
                             io.Apply(plan,true,delegate {
+                                // 等待本机管道期间也可能进入对局。在发出启用请求前做最后一次只读判断。
+                                RemoteFault.Require(!io.ProtectedActivity(),
+                                    "检测到游戏、演示或全屏活动，本次未开启。请在对局外重试。");
                                 Guarded(guard,token);
                                 CheckUi(responsive);
                                 preview.RequireFresh(io.Milliseconds);

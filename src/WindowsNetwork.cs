@@ -74,10 +74,64 @@ namespace ProxyDock
         [DllImport("shell32.dll",ExactSpelling=true)]
         static extern int SHQueryUserNotificationState(out int state);
 
+        [StructLayout(LayoutKind.Sequential)]
+        struct Point { public int X,Y; }
+        [StructLayout(LayoutKind.Sequential)]
+        struct Rect { public Point TopLeft,BottomRight; }
+        [StructLayout(LayoutKind.Sequential)]
+        struct MonitorInfo { public int Size; public Rect Bounds,Work; public int Flags; }
+        [DllImport("user32.dll")] static extern IntPtr GetForegroundWindow();
+        [DllImport("user32.dll")] static extern IntPtr GetShellWindow();
+        [DllImport("user32.dll")] static extern IntPtr GetDesktopWindow();
+        [DllImport("user32.dll")] static extern uint GetWindowThreadProcessId(IntPtr window,out uint process);
+        [DllImport("user32.dll",CharSet=CharSet.Unicode,ExactSpelling=true)]
+        static extern int GetClassNameW(IntPtr window,System.Text.StringBuilder name,int count);
+        [DllImport("user32.dll")] static extern bool GetClientRect(IntPtr window,out Rect rect);
+        [DllImport("user32.dll")] static extern bool ClientToScreen(IntPtr window,ref Point point);
+        [DllImport("user32.dll")] static extern IntPtr MonitorFromWindow(IntPtr window,uint flags);
+        [DllImport("user32.dll",ExactSpelling=true)]
+        static extern bool GetMonitorInfoW(IntPtr monitor,ref MonitorInfo info);
+
+        internal static bool ExcludeShell(string name)
+        {
+            return name=="Progman" || name=="WorkerW" || name=="Shell_TrayWnd" || name=="Shell_SecondaryTrayWnd";
+        }
+
+        internal static bool CoversScreen(int x,int y,int right,int bottom,int mx,int my,int mr,int mb)
+        {
+            return mr>mx && mb>my && x<=mx && y<=my && right>=mr && bottom>=mb;
+        }
+
+        static bool FullScreen()
+        {
+            // 只核对前台客户区和该显示器边界，不读取窗口标题与内容。任务栏、桌面及自身不算游戏。
+            var window=GetForegroundWindow();
+            if(window==IntPtr.Zero || window==GetDesktopWindow() || window==GetShellWindow())return false;
+            uint pid;
+            if(GetWindowThreadProcessId(window,out pid)==0)return true;
+            using(var self=Process.GetCurrentProcess())if(pid==self.Id)return false;
+            var name=new System.Text.StringBuilder(256);
+            if(GetClassNameW(window,name,name.Capacity)>0 && ExcludeShell(name.ToString()))return false;
+            var monitor=MonitorFromWindow(window,0);
+            var info=new MonitorInfo { Size=Marshal.SizeOf(typeof(MonitorInfo)) };
+            Rect r;
+            if(monitor==IntPtr.Zero || !GetMonitorInfoW(monitor,ref info) || !GetClientRect(window,out r) ||
+                !ClientToScreen(window,ref r.TopLeft) || !ClientToScreen(window,ref r.BottomRight))return true;
+            var b=info.Bounds;
+            return CoversScreen(r.TopLeft.X,r.TopLeft.Y,r.BottomRight.X,r.BottomRight.Y,
+                b.TopLeft.X,b.TopLeft.Y,b.BottomRight.X,b.BottomRight.Y);
+        }
+
         internal static bool BlockStart(int state,bool knownGame)
         {
             // 普通全屏应用也会返回“忙碌”。它只能禁止自动重建，不能据此断定用户在游戏。
             return knownGame || (state!=2 && state!=5);
+        }
+
+        internal static bool KnownGame(Func<string,bool> running)
+        {
+            // 大厅和加速器可以常驻。只匹配实际的对局进程，切到桌面时也保留保护。
+            return running("League of Legends") || running("r5apex") || running("r5apex_dx12");
         }
 
         static void Activity(NetworkView view)
@@ -86,35 +140,25 @@ namespace ProxyDock
             try
             {
                 if(SHQueryUserNotificationState(out state)!=0)state=0;
-                view.Busy=BlockStart(state,HasProcess("r5apex") || HasProcess("r5apex_dx12"));
-                view.Hold=state!=5;
+                view.Busy=BlockStart(state,KnownGame(HasProcess)) || FullScreen();
+                view.Hold=view.Busy || state!=5;
             }
             catch { view.Busy=view.Hold=true; }
         }
 
+        internal static bool ProtectedActivity()
+        {
+            var view=new NetworkView();
+            Activity(view);
+            return view.Busy;
+        }
+
         static HashSet<int> Clients()
         {
-            var ids=new HashSet<int>();
-            string pf=Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles),
-                @"WindowsApps\OpenAI.Codex_");
-            string desktop=Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
-                @"Programs\ChatGPT\ChatGPT.exe");
-            var ps=Process.GetProcessesByName("ChatGPT");
-            try
-            {
-                foreach(var p in ps)
-                    try
-                    {
-                        string path=p.MainModule.FileName;
-                        if(path.Equals(desktop,StringComparison.OrdinalIgnoreCase) ||
-                            (path.StartsWith(pf,StringComparison.OrdinalIgnoreCase) &&
-                             path.EndsWith(@"__2p2nqsd0c76g0\app\ChatGPT.exe",StringComparison.OrdinalIgnoreCase) &&
-                             path.Substring(pf.Length).Split('\\').Length==3)) ids.Add(p.Id);
-                    }
-                    catch(InvalidOperationException) { }
-                    catch(Win32Exception) { }
-            }
-            finally { foreach(var p in ps)p.Dispose(); }
+            int all;
+            var ids=CodexLink.Processes(false,out all);
+            // 保持“桌面退出即停止”的约定，同时识别随应用安装的后台对同一目标的重试。
+            if(ids.Count>0)ids.UnionWith(CodexLink.Processes(true,out all));
             return ids;
         }
 
@@ -129,6 +173,13 @@ namespace ProxyDock
                 if(chat && !IPAddress.IsLoopback(ip))
                     (row.Connecting?view.ClientAttempts:view.ClientConnections).Add(ip);
             }
+        }
+
+        internal static void RecordDns(NetworkView view,string adapterId,IEnumerable<IPAddress> addresses)
+        {
+            // 只比较真正提供 DNS 的接口。默认出口和目标冲突另按路由表核验。
+            var value=String.Join(",",addresses.Select(a=>a.ToString()));
+            if(value.Length!=0)view.Dns.Add(adapterId+"|"+value);
         }
 
         internal static NetworkView Read(string expectedDevice,bool includeTcp)
@@ -154,7 +205,7 @@ namespace ProxyDock
                     view.UnexpectedDns=dns.Length>0 && !new HashSet<string>(standard).SetEquals(dns);
                     continue;
                 }
-                view.Dns.Add(adapter.Id+"|"+String.Join(",",p.DnsAddresses.Select(a=>a.ToString())));
+                RecordDns(view,adapter.Id,p.DnsAddresses);
                 if(adapter.OperationalStatus==OperationalStatus.Up)
                 {
                     if(adapter.Supports(NetworkInterfaceComponent.IPv4)) retained.Add(p.GetIPv4Properties().Index);

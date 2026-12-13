@@ -110,6 +110,7 @@ namespace ProxyDock
 
     internal sealed class Snapshot
     {
+        internal CodexLink Codex;
         public List<Entry> Entries = new List<Entry>();
         public List<PortRow> Rows = new List<PortRow>();
         public bool SystemProxy, Pac, Skipped, Partial, PortsUnavailable;
@@ -362,6 +363,8 @@ namespace ProxyDock
             s.Entries = s.Entries.OrderByDescending(e => e == best).ThenByDescending(e => e.Listening)
                 .ThenBy(e => e.Name).ThenBy(e => e.Endpoint.Port).ToList();
             s.Time = DateTime.Now;
+            // 观测失败不改变代理选择或程序启动权限。
+            if(!s.PortsUnavailable)Attempt(s,()=>s.Codex=CodexLink.Read(s));
             return s;
         }
     }

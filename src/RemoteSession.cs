@@ -131,8 +131,8 @@ namespace ProxyDock
             string state=current==null?"解析暂时不可用，保留活动连接。":
                 supported.All(ready.Contains)?"当前地址已覆盖。":
                 view.Busy?"游戏或演示中，暂停添加地址。":"部分新地址待证书或路由核对。";
-            Display(state+" 动态地址 "+extras.Length+" 个。"+(linked?"ChatGPT 有目标连接。":"等待 ChatGPT 连接。")+
-                (view.Accelerator?"已保留 UU 和原网卡。":""));
+            Display(state+" 动态地址 "+extras.Length+" 个。"+(linked?"桌面或后台已连目标。":"等待桌面或后台连接。")+
+                (view.Accelerator?"检测到 UU 进程。":""));
         }
 
         void Decide(NetworkView view,CancellationToken token)
@@ -223,7 +223,11 @@ namespace ProxyDock
                 {
                     InspectDns(now);
                     var view=RemoteRun.Verify(io,plan,guard,token,false,Allowed);
-                    if(binding!=null)binding.Verify(view);
+                    if(binding!=null)
+                    {
+                        binding.Verify(view);
+                        foreach(var row in view.Routes.Where(Allowed))binding.CheckOverlap(view,row);
+                    }
                     if(io.Milliseconds>=pulse)
                     {
                         RemoteRun.CheckUi(responsive);

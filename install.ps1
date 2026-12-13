@@ -1,5 +1,5 @@
 ﻿[CmdletBinding()]
-param([switch]$SideBySide)
+param([switch]$SideBySide, [switch]$Codex)
 $ErrorActionPreference = 'Stop'
 Set-StrictMode -Version Latest
 $binary = Join-Path $PSScriptRoot 'dist\ProxyDock.exe'
@@ -19,6 +19,10 @@ if ($SideBySide) {
 }
 $exe = Join-Path $target 'ProxyDock.exe'
 $link = Join-Path $desktop 'ProxyDock.lnk'
+$launchArgs = if ($Codex) { '--codex' } else { '' }
+$standard = '发现本机代理，按应用分配与启动'
+$fast = '启动或复用 ChatGPT，申请 Codex 远程增强。需 Windows 确认，避开对局。'
+$caption = if ($Codex) { $fast } else { $standard }
 foreach ($path in @($programs,$base,$target,$exe,$link)) {
     if ((Test-Path -LiteralPath $path) -and ((Get-Item -LiteralPath $path -Force).Attributes -band [IO.FileAttributes]::ReparsePoint)) {
         throw '目标位置是文件系统链接，已停止安装。'
@@ -28,10 +32,11 @@ $wsh = New-Object -ComObject WScript.Shell
 $shortcut = $wsh.CreateShortcut($link)
 $upgrade = $false
 $oldHash = $null
-if ((Test-Path -LiteralPath $link) -and ($shortcut.TargetPath -ne $exe -or $shortcut.Arguments)) {
+if (Test-Path -LiteralPath $link) {
     $old = $shortcut.TargetPath
-    if (!$SideBySide -or !$old -or $shortcut.Arguments -or
-        $shortcut.Description -cne '发现本机代理，按应用分配与启动' -or
+    $known = (!$shortcut.Arguments -and $shortcut.Description -ceq $standard) -or
+             ($shortcut.Arguments -ceq '--codex' -and $shortcut.Description -ceq $fast)
+    if ((!$SideBySide -and $old -ne $exe) -or !$old -or !$known -or
         $old -notmatch ('^' + [regex]::Escape($base) + '\\(?:v\d+\.\d+\.\d+\.\d+-[A-F0-9]{12}\\)?ProxyDock\.exe$') -or
         !(Test-Path -LiteralPath $old -PathType Leaf) -or
         ((Get-Item -LiteralPath (Split-Path $old) -Force).Attributes -band [IO.FileAttributes]::ReparsePoint) -or
@@ -40,7 +45,7 @@ if ((Test-Path -LiteralPath $link) -and ($shortcut.TargetPath -ne $exe -or $shor
         throw '桌面已有同名快捷方式指向其他目标，已保留原文件。'
     }
     $oldHash = (Get-FileHash -Algorithm SHA256 -LiteralPath $link).Hash
-    $upgrade = $true
+    $upgrade = $old -ne $exe
 }
 if (Test-Path -LiteralPath $exe) {
     if ((Get-FileHash -Algorithm SHA256 -LiteralPath $exe).Hash -ne $hash) {
@@ -60,14 +65,18 @@ if ($upgrade) {
     if ((Get-FileHash -LiteralPath $previous -Algorithm SHA256).Hash -ne $oldHash -or
         (Get-FileHash -LiteralPath $link -Algorithm SHA256).Hash -ne $oldHash) { throw '原快捷方式发生变化，未更新入口。' }
 }
-if ($upgrade -or !(Test-Path -LiteralPath $link)) {
+if ($upgrade -or !(Test-Path -LiteralPath $link) -or $shortcut.Arguments -cne $launchArgs) {
+    if ($oldHash -and (Get-FileHash -LiteralPath $link -Algorithm SHA256).Hash -ne $oldHash) { throw '快捷方式已变更，请重新核对。' }
     $shortcut.TargetPath = $exe
+    $shortcut.Arguments = $launchArgs
     $shortcut.WorkingDirectory = $target
-    $shortcut.Description = '发现本机代理，按应用分配与启动'
+    $shortcut.Description = $caption
     $shortcut.IconLocation = "$exe,0"
     $shortcut.Save()
 }
 $verify = $wsh.CreateShortcut($link)
-if (!(Test-Path -LiteralPath $link) -or $verify.TargetPath -ne $exe -or $verify.Arguments) { throw '快捷方式校验失败。' }
+if (!(Test-Path -LiteralPath $link) -or $verify.TargetPath -ne $exe -or $verify.Arguments -cne $launchArgs -or
+    $verify.Description -cne $caption) { throw '快捷方式校验失败。' }
+if($Codex){ Write-Output '桌面入口已选择启动或复用 ChatGPT，并申请远程增强。每次新开启换址仍需本人确认 Windows 提示。' }
 Write-Output ('已为当前用户安装 ProxyDock ' + $dev.VersionInfo.FileVersion + '，并核对桌面快捷方式。')
 if ($upgrade) { Write-Output '已保留旧程序和原快捷方式备份。现有应用分配和已打开的窗口保持不变。' }

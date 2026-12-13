@@ -104,6 +104,13 @@ namespace ProxyDock
                 !v.Routes.Any(n=>n.Length!=0 && n.Covers(ip)) && !v.Connected.Contains(ip) &&
                 !v.ClientConnections.Contains(ip);
         }
+
+        internal void CheckOverlap(NetworkView view,NetworkPath owned)
+        {
+            // 加速器未必有可识别的进程名。动态地址也必须持续排除其他接口的具体路由。
+            RemoteFault.Require(!view.Routes.Any(r=>r.Index!=index && r.Length>0 && r.Covers(owned.Address)),
+                "其他网卡新增了与动态目标重叠的路由，已停止续期。请在对局结束后检查网络。");
+        }
     }
 
     internal sealed class LeasedRoutes
@@ -137,6 +144,7 @@ namespace ProxyDock
                 var e=item.Value;
                 var actual=Own(view,e);
                 if(actual==null) {active.Remove(item.Key);continue;}
+                binding.CheckOverlap(view,actual);
                 bool inUse=view.Connected.Contains(actual.Address) || view.ClientConnections.Contains(actual.Address) ||
                     view.ClientAttempts.Contains(actual.Address);
                 if(inUse || wanted.Contains(item.Key))e.Idle=-1;

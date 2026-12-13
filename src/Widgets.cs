@@ -221,7 +221,9 @@ namespace ProxyDock
             var title = Text(app.Name,14,"1A3047",true);
             title.ToolTip = app.Path;
             identity.Children.Add(title);
-            string current = sample ? "未运行" : Catalog.Observation(app, snapshot);
+            string current = !sample ? Catalog.Observation(app, snapshot) :
+                app.Name=="ChatGPT" && snapshot.Codex!=null && snapshot.Codex.Running ?
+                    "已连代理 · "+snapshot.Codex.App : "未运行";
             string mode = app.Chromium ? "浏览器参数 + 环境变量" : "环境变量";
             var status = Text((saved ? "已保存" : "未保存") + "  ·  " + current, 11.5,
                 current.StartsWith("已连") ? "097566" : "677B91");

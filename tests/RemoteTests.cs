@@ -134,6 +134,18 @@ namespace ProxyDock
             Refuse(()=>plan.CheckNetwork(gone),"实际网卡缺少目标路由");
             var dns=During(plan);dns.Dns.Add("changed");
             Refuse(()=>plan.CheckNetwork(dns),"DNS 发生变化");
+            var dnsExtra=During(plan);
+            WindowsNetwork.RecordDns(dnsExtra,"accelerator",new IPAddress[0]);
+            plan.CheckNetwork(dnsExtra);
+            var restoredExtra=Before();
+            WindowsNetwork.RecordDns(restoredExtra,"accelerator",new IPAddress[0]);
+            Check(plan.Restored(restoredExtra) && dnsExtra.Dns.Count==During(plan).Dns.Count,
+                "加速器增删无 DNS 且不改变默认及目标路由的网卡不打断连接或恢复核对");
+            WindowsNetwork.RecordDns(dnsExtra,"accelerator",new[]{IPAddress.Parse("192.0.2.4")});
+            Refuse(()=>plan.CheckNetwork(dnsExtra),"新增网卡实际提供 DNS 时仍阻止继续");
+            WindowsNetwork.RecordDns(restoredExtra,"accelerator",new[]{IPAddress.Parse("fe80::5%3")});
+            Check(!plan.Restored(restoredExtra) && restoredExtra.Dns.Contains("accelerator|fe80::5%3"),
+                "新 DNS 及其作用域参与恢复核对");
             var conflict=During(plan);conflict.OtherEnhancement=true;
             Refuse(()=>plan.CheckNetwork(conflict),"拒绝重复网卡");
             var ownDns=During(plan);ownDns.UnexpectedDns=true;
@@ -204,6 +216,8 @@ namespace ProxyDock
             public int Opened,Started,Stopped,Signalled,Pulses;
             public bool MissPulse,Established,Uu,Playing,Hold,NoApp,Attempt,CancelAtRestore;
             public bool FailProof,ConnectedDuringProof,Shared;
+            public bool PlayAtSend;
+            public bool ProtectedActivity() { return Playing; }
             public int Proofs;
             public Action<StandIn> Hook;
             public bool Renew(long until) { Pulses++;return !MissPulse && Alive && until>Now; }
@@ -266,6 +280,7 @@ namespace ProxyDock
             }
             public void Apply(RemotePlan plan,bool on,Action send)
             {
+                if(on && PlayAtSend)Playing=true;
                 if(send!=null)send();
                 if(on)
                 {
@@ -312,6 +327,11 @@ namespace ProxyDock
                 new StandIn{EarlyExit=true},new StandIn{LateChange=true}})
                 Check(!x.Start(true).Attempted && x.Started==0 && x.Stopped==0,"恢复未就绪、取消或临时变化时不写入");
             var normal=new StandIn();
+            var raced=new StandIn{PlayAtSend=true};
+            var refused=raced.Start(true);
+            Check(!refused.Attempted && raced.Opened==1 && raced.Signalled==1 &&
+                raced.Started==0 && raced.Stopped==0 && refused.Reason.Contains("游戏"),
+                "授权及复核通过后，发送前进入游戏仍不得启用网卡或触发无效恢复");
             r=normal.Start(true);
             Check(r.Attempted && r.Verified && r.Restored && normal.Started==1 && normal.Stopped==1 &&
                 normal.Signalled==1 && normal.Updates.Count>1,"用户操作后先验证网络，停止后验证恢复并释放守护");
@@ -443,9 +463,23 @@ namespace ProxyDock
             Check(v4.CoversCurrent(new[]{"1.1.1.1","2001::2"}) && !v4.CoversCurrent(new[]{"1.0.0.1"}),
                 "只增强 IPv4 时不因 IPv6 轮换重建网卡");
             var game=Before();
+            Check(WindowsNetwork.KnownGame(n=>n=="League of Legends") &&
+                WindowsNetwork.KnownGame(n=>n=="r5apex") && WindowsNetwork.KnownGame(n=>n=="r5apex_dx12"),
+                "切回桌面也能识别英雄联盟对局和 Apex 两种进程");
+            Check(!WindowsNetwork.KnownGame(n=>new[]{"LeagueClient","LeagueClientUx","uu","uu_neths_helper"}.Contains(n)),
+                "只留大厅、加速器或二者同时运行不视为对局");
             Check(WindowsNetwork.BlockStart(3,false) && WindowsNetwork.BlockStart(5,true) &&
                 !WindowsNetwork.BlockStart(2,false) && !WindowsNetwork.BlockStart(5,false) &&
-                WindowsNetwork.BlockStart(1,false),"全屏通知可由手动确认，独占游戏、锁屏和已知游戏仍禁止开启");
+                WindowsNetwork.BlockStart(1,false),"一般忙碌需另查全屏覆盖，独占游戏、锁屏和已知游戏仍禁止开启");
+            Check(WindowsNetwork.CoversScreen(-1920,0,0,1080,-1920,0,0,1080) &&
+                WindowsNetwork.CoversScreen(-1,-1,1921,1081,0,0,1920,1080),
+                "负坐标副屏及略宽于显示器的无边框全屏受保护");
+            Check(!WindowsNetwork.CoversScreen(0,0,1920,1040,0,0,1920,1080) &&
+                !WindowsNetwork.CoversScreen(0,36,1920,1080,0,0,1920,1080),
+                "普通最大化窗口有标题栏或任务栏，不误判成整屏");
+            Check(WindowsNetwork.ExcludeShell("Progman") && WindowsNetwork.ExcludeShell("WorkerW") &&
+                WindowsNetwork.ExcludeShell("Shell_SecondaryTrayWnd") && !WindowsNetwork.ExcludeShell("GameWindow"),
+                "桌面外壳和副屏任务栏不触发对局保护");
             game.Busy=true;
             Refuse(()=>RemotePlan.Create(Baseline(),Pair(),game,-1),"全屏或游戏活动时不启动增强");
         }
@@ -461,12 +495,13 @@ namespace ProxyDock
         {
             internal readonly List<string> Accepted=new List<string>();
             internal int Opened;
-            internal bool Ended,Lost,Wrong;
+            internal bool Ended,Lost,Wrong,ReleaseIdle;
             public void Bind(RemotePlan plan,NetworkView network,string identity,Map tun) { Opened++; }
             public string[] Sync(string[] approved)
             {
                 if(Lost)throw new RemoteFault("模拟失联");
                 if(Wrong)return new[]{"8.8.8.8"};
+                if(ReleaseIdle)Accepted.RemoveAll(ip=>!approved.Contains(ip));
                 foreach(string ip in approved)if(!Accepted.Contains(ip))Accepted.Add(ip);
                 return Accepted.ToArray();
             }
@@ -543,6 +578,14 @@ namespace ProxyDock
             result=RemoteRun.Execute(failedProof,failedProof.Preview,true,failedProof.Cancel.Token,v=>{},null,null,empty);
             Check(failedProof.Started==1 && failedProof.Proofs>0 && empty.Accepted.Count==0 && result.Restored &&
                 failedProof.Now>=51000,"动态地址证书失败时保持旧网卡，不授予地址");
+            var mixed=LongRun(7300000);
+            mixed.Hook=x=>{x.Current=new[]{x.Now%140000<70000?"1.0.0.1":"8.8.4.4",Pair()[1]};
+                x.Uu=x.Now%120000<60000;x.Established=true;x.Playing=x.Now%96000>72000;};
+            var changing=new FakeRouteWriter { ReleaseIdle=true };
+            result=RemoteRun.Execute(mixed,mixed.Preview,true,mixed.Cancel.Token,v=>{},null,null,changing);
+            Check(result.Verified && result.Restored && mixed.Started==1 && mixed.Stopped==1 &&
+                mixed.Now>=7300000 && mixed.Pulses>700 && mixed.Proofs>70,
+                "双小时模拟跨多次换址、加速器切换和对局，不重复启停原网卡");
             var game=LongRun(155000);
             game.Hook=x=>{ x.Playing=true; x.Attempt=true; x.Current=new[]{"1.0.0.1",Pair()[1]}; };
             result=game.Start(true);

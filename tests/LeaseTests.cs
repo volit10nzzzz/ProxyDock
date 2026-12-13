@@ -128,6 +128,16 @@ namespace ProxyDock
             RemoteTests.Check(api.Created==3,"其他程序占用或与其他路由重叠时不接管");
             manager.Step(State(api),fresh,next,112000);
             RemoteTests.Check(api.Created==3,"新目标必须属于写入时重新解析的地址");
+            var occupied=State(api);
+            occupied.Accelerator=false;
+            occupied.Routes.Add(new NetworkPath("8.8.8.8/32",91,"0.0.0.0",2));
+            RemoteTests.Refuse(()=>manager.Step(occupied,next,next,119000),
+                "未知加速器新增冲突路由，不能继续续租并误报可用");
+            var unrelated=State(api);
+            unrelated.Accelerator=false;
+            unrelated.Routes.Add(new NetworkPath("9.9.9.9/32",91,"0.0.0.0",2));
+            RemoteTests.Check(manager.Step(unrelated,next,next,120000).SequenceEqual(next),
+                "其他加速器的无关目标不应阻断续租");
             var late=State(api);
             late.Dns.Add("changed");
             RemoteTests.Refuse(()=>manager.Step(late,fresh,fresh,123000),"基础网络改变时拒绝新增");

@@ -132,12 +132,13 @@
   </Window.Resources>
   <Grid x:Name="Surface" Background="#F3F6FA">
     <Grid.RowDefinitions>
-      <RowDefinition Height="70"/>
-      <RowDefinition Height="154"/>
+      <RowDefinition Height="Auto"/>
+      <RowDefinition Height="Auto"/>
+      <RowDefinition Height="Auto"/>
       <RowDefinition Height="*"/>
       <RowDefinition Height="42"/>
     </Grid.RowDefinitions>
-    <Border Background="White" BorderBrush="#E0E8EF" BorderThickness="0,0,0,1" Padding="30,0">
+    <Border x:Name="TopArea" Height="66" Background="White" BorderBrush="#E0E8EF" BorderThickness="0,0,0,1" Padding="30,0">
       <DockPanel LastChildFill="False">
         <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
           <Border Width="39" Height="39" CornerRadius="12" Background="#087B70">
@@ -176,7 +177,7 @@
         </StackPanel>
       </DockPanel>
     </Border>
-    <Border Grid.Row="1" Margin="28,20,28,16" CornerRadius="16">
+    <Border x:Name="SummaryArea" Height="104" Grid.Row="1" Margin="28,16,28,11" CornerRadius="15">
       <Border.Background>
         <LinearGradientBrush StartPoint="0,0" EndPoint="1,0.4">
           <GradientStop Offset="0" Color="#11293D"/>
@@ -238,7 +239,38 @@
         </Grid>
       </Grid>
     </Border>
-    <Grid Grid.Row="2" Margin="28,0">
+    <Border x:Name="QuickArea" Height="69" Grid.Row="2" Margin="28,0,28,12" CornerRadius="13" BorderThickness="1"
+            BorderBrush="#D3E5E8" Background="#FFFFFF" Padding="17,0">
+      <Grid>
+        <Grid.ColumnDefinitions>
+          <ColumnDefinition Width="Auto"/><ColumnDefinition Width="1.22*"/>
+          <ColumnDefinition Width=".88*"/><ColumnDefinition Width="1.14*"/><ColumnDefinition Width="Auto"/>
+        </Grid.ColumnDefinitions>
+        <StackPanel Orientation="Horizontal" Margin="0,0,22,0" VerticalAlignment="Center">
+          <Border Background="#E2F5F0" CornerRadius="10" Width="36" Height="36" VerticalAlignment="Center">
+            <Path Stroke="#087B70" StrokeLineJoin="Round" StrokeThickness="1.8" StrokeStartLineCap="Round" StrokeEndLineCap="Round"
+                  Data="M3,5 L9,11 L3,17 M12,17 H19" Width="22" Height="22" Stretch="None" VerticalAlignment="Center" HorizontalAlignment="Center"/>
+          </Border>
+          <TextBlock Text="Codex" FontSize="17" FontWeight="Bold" Margin="9,0,0,0" VerticalAlignment="Center"/>
+        </StackPanel>
+        <StackPanel Grid.Column="1" VerticalAlignment="Center" Margin="4,0,9,0">
+          <TextBlock Text="本机代理连接" Style="{StaticResource Muted}"/>
+          <TextBlock x:Name="WorkState" Text="等待读取" FontWeight="SemiBold" Margin="0,4,0,0" TextTrimming="CharacterEllipsis"/>
+        </StackPanel>
+        <StackPanel Grid.Column="2" VerticalAlignment="Center" Margin="4,0,9,0">
+          <TextBlock Text="远程增强" Style="{StaticResource Muted}"/>
+          <TextBlock x:Name="RouteState" Text="未开启" FontWeight="SemiBold" Margin="0,4,0,0" TextTrimming="CharacterEllipsis"/>
+        </StackPanel>
+        <StackPanel Grid.Column="3" VerticalAlignment="Center" Margin="4,0,8,0">
+          <TextBlock Text="最近远端握手" Style="{StaticResource Muted}"/>
+          <TextBlock x:Name="MacState" Text="本次未观测" FontWeight="SemiBold" Margin="0,4,0,0" TextTrimming="CharacterEllipsis"/>
+        </StackPanel>
+        <Button x:Name="CodexStart" Grid.Column="4" Style="{StaticResource Primary}" VerticalAlignment="Center"
+                Padding="16,0" MinHeight="36" Content="启动并连接"
+                ToolTip="启动或复用 ChatGPT，通过 Clash 检查远程连接。Windows 确认后才会调整临时路由。"/>
+      </Grid>
+    </Border>
+    <Grid Grid.Row="3" Margin="28,0">
       <Grid.ColumnDefinitions>
         <ColumnDefinition Width="36*" MinWidth="336"/>
         <ColumnDefinition Width="16"/>
@@ -308,15 +340,15 @@
           <ScrollViewer x:Name="AppScroll" Grid.Row="2" VerticalScrollBarVisibility="Auto" Margin="18,5,7,3" HorizontalScrollBarVisibility="Disabled">
             <StackPanel x:Name="Apps" Margin="0,0,11,0"/>
           </ScrollViewer>
-          <Border Grid.Row="3" BorderBrush="#E6EBF1" BorderThickness="0,1,0,0" Padding="19,12,18,14">
+          <Border x:Name="AssignHint" Grid.Row="3" BorderBrush="#E6EBF1" BorderThickness="0,1,0,0" Padding="19,12,18,14">
             <TextBlock x:Name="Guide" FontSize="12" TextWrapping="Wrap" Foreground="#64778B"
                        Text="点击应用旁的代理选项进行分配。对已运行的应用，完全退出后从这里启动才生效。"/>
           </Border>
         </Grid>
       </Border>
     </Grid>
-    <DockPanel Grid.Row="3" Margin="32,0" VerticalAlignment="Center">
-      <TextBlock DockPanel.Dock="Right" Margin="14,0,0,0" FontSize="12" FontWeight="SemiBold" Foreground="#66798D" Text="ProxyDock   1.3"/>
+    <DockPanel Grid.Row="4" Margin="32,0" VerticalAlignment="Center">
+      <TextBlock DockPanel.Dock="Right" Margin="14,0,0,0" FontSize="12" FontWeight="SemiBold" Foreground="#66798D" Text="ProxyDock   1.4.1"/>
       <Ellipse x:Name="NoticeDot" Width="6" Height="6" Fill="#6F899A" VerticalAlignment="Center" Margin="0,0,9,0"/>
       <TextBlock x:Name="Notice" FontSize="12" Foreground="#526980" TextTrimming="CharacterEllipsis" Text="普通分配仅作用于应用启动。远程增强需要单独检查和确认。"/>
     </DockPanel>

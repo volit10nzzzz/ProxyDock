@@ -23,6 +23,7 @@ namespace ProxyDock
         internal bool OnlyV4;
         internal WindowsRemote(bool recovery=false) { restoreOnly=recovery; }
         public long Milliseconds { get { return (long)GetTickCount64(); } }
+        public bool ProtectedActivity() { return WindowsNetwork.ProtectedActivity(); }
         public RemotePreview Check(int duration,string device)
         {
             var next=VergeClient.Discover();
