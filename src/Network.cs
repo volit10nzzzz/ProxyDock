@@ -17,7 +17,7 @@ namespace ProxyDock
 {
     internal sealed class PortRow
     {
-        public bool Listen;
+        public bool Listen, Connecting;
         public int Pid, LocalPort, RemotePort;
         public IPAddress Local, Remote;
 
@@ -58,8 +58,8 @@ namespace ProxyDock
             return new IPAddress(bytes);
         }
 
-        // Windows 提供的 TCP_TABLE_OWNER_PID_ALL。只保留监听和已建立的连接，不读取数据包。
-        static List<PortRow> ReadFamily(int family)
+        // Windows 提供的 TCP_TABLE_OWNER_PID_ALL。默认只取监听和已建立的连接。远程增强另查等待握手的连接，不读取数据包。
+        static List<PortRow> ReadFamily(int family,bool pending)
         {
             bool v6 = family == 23;
             int length = v6 ? 56 : 24;
@@ -80,9 +80,9 @@ namespace ProxyDock
             for (int i = 0, offset = 4; i < count; i++, offset += length)
             {
                 int state = BitConverter.ToInt32(bytes, offset + (v6 ? 48 : 0));
-                if (state != 2 && state != 5) continue;
+                if (state != 2 && state != 5 && !(pending && state==3)) continue;
                 result.Add(new PortRow {
-                    Listen = state == 2,
+                    Listen = state == 2, Connecting = state == 3,
                     Pid = BitConverter.ToInt32(bytes, offset + (v6 ? 52 : 20)),
                     LocalPort = Port(bytes, offset + (v6 ? 20 : 8)),
                     RemotePort = Port(bytes, offset + (v6 ? 44 : 16)),
@@ -93,10 +93,11 @@ namespace ProxyDock
             return result;
         }
 
-        public static List<PortRow> Read()
+        public static List<PortRow> Read() { return Read(false); }
+        internal static List<PortRow> Read(bool pending)
         {
-            var rows = ReadFamily(2);
-            if (Socket.OSSupportsIPv6) rows.AddRange(ReadFamily(23));
+            var rows = ReadFamily(2,pending);
+            if (Socket.OSSupportsIPv6) rows.AddRange(ReadFamily(23,pending));
             return rows;
         }
 

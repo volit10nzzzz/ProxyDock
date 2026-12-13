@@ -52,7 +52,7 @@ namespace ProxyDock
             Bind("AddApp",()=>PickApplication(null));
             Bind("AssignEntry",()=> { var current = CurrentEntry(); if (current!=null) PickApplication(current); });
             Bind("Help",ShowHelp);
-            Bind("Enhance",()=>RemotePanel().ShowDialog());
+            Bind("Enhance",OpenRemote);
             Bind("Test",TestMenu);
             Bind("MoreEntry",EntryMenu);
             Bind("Copy",() => {

@@ -59,7 +59,10 @@ namespace ProxyDock
             var ack=(CheckBox)panel.FindName("RemoteConfirm");
             Assert(check!=null && check.IsEnabled && !check.IsDefault &&
                 !start.IsEnabled && !start.IsDefault && !ack.IsEnabled && ack.IsChecked==false,"打开菜单不能触发网络，默认禁止开启");
-            Assert(start.Content.ToString().Contains("90 秒"),"默认最短时长");
+            Assert(start.Content.ToString().Contains("持续") && ((RadioButton)panel.FindName("RemoteDefault")).IsChecked==true,
+                "远程面板默认按需持续，但需要主动确认");
+            Assert(!((Button)panel.FindName("RemoteMinimize")).IsEnabled &&
+                ((CheckBox)panel.FindName("RemoteIndicator")).IsChecked==true,"检查前不可后台运行，连接记录可自行关闭");
             var image=new RenderTargetBitmap(width,height,96,96,PixelFormats.Pbgra32);
             image.Render(root);
             var enc=new PngBitmapEncoder();
@@ -133,6 +136,37 @@ namespace ProxyDock
             finally { System.Threading.SynchronizationContext.SetSynchronizationContext(original); }
         }
 
+        static void OngoingPanel()
+        {
+            var original=System.Threading.SynchronizationContext.Current;
+            System.Threading.SynchronizationContext.SetSynchronizationContext(new DispatcherSynchronizationContext());
+            try
+            {
+                var d=new Dashboard(null,new Settings(),true);
+                var io=new RemoteTests.StandIn { Interactive=true,StopAt=100000 };
+                var panel=d.RemotePanel(io);
+                var check=(Button)panel.FindName("RemoteCheck");
+                var start=(Button)panel.FindName("RemoteStart");
+                var hide=(Button)panel.FindName("RemoteMinimize");
+                var ack=(CheckBox)panel.FindName("RemoteConfirm");
+                ((CheckBox)panel.FindName("RemoteIndicator")).IsChecked=false;
+                Click(check);
+                WaitUI(()=>check.IsEnabled);
+                Assert(!start.IsEnabled && ack.IsEnabled,"持续模式预检不隐式授权");
+                ack.IsChecked=true;
+                Click(start);
+                WaitUI(()=>hide.IsEnabled);
+                Assert(io.Plan.Persistent && io.Started==1 && io.Stopped==0 && start.Content.ToString()=="立即停止",
+                    "持续模式可收起，运行时有明确停止入口");
+                bool closed=false;
+                d.Window.Closed+=delegate{closed=true;};
+                d.Window.Close();
+                WaitUI(()=>closed);
+                Assert(io.Stopped==1 && io.Signalled==1,"关闭主界面也会等待本次恢复完成");
+            }
+            finally { System.Threading.SynchronizationContext.SetSynchronizationContext(original); }
+        }
+
         static void Demo()
         {
             var s = new Snapshot { SystemProxy = true, Time = DateTime.Today.AddHours(10).AddMinutes(25) };
@@ -160,6 +194,7 @@ namespace ProxyDock
             RemoteFlow(false,false);
             RemoteFlow(true,false);
             RemoteFlow(false,true);
+            OngoingPanel();
             Render(view,1152,813,"out/demo.png");
             Render(view,970,592,"out/compact.png");
             ((TextBox)w.FindName("Search")).Text = "ChatGPT";

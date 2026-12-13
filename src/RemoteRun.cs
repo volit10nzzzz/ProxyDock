@@ -11,6 +11,7 @@ namespace ProxyDock
     internal interface IRemoteGuard : IDisposable
     {
         bool Alive { get; }
+        bool Renew(long until);
     }
 
     internal interface IRemoteIO
@@ -20,6 +21,7 @@ namespace ProxyDock
         Map Read(bool strict);
         NetworkView State(string device,bool includeTcp);
         string[] Resolve();
+        string[] Prove(string[] fresh);
         IRemoteGuard Arm(RemotePreview preview);
         void Apply(RemotePlan plan,bool on,Action send);
         void Pause(int ms,CancellationToken token);
@@ -49,6 +51,7 @@ namespace ProxyDock
     {
         internal bool Attempted,Verified,Restored;
         internal string Reason;
+        internal RemotePlan LastPlan;
     }
 
     internal static class RemoteRun
@@ -93,15 +96,15 @@ namespace ProxyDock
             RemoteFault.Require(guard!=null && guard.Alive,NoGuard);
         }
 
-        static void Verify(IRemoteIO io,RemotePlan plan,IRemoteGuard guard,CancellationToken token,bool settling)
+        internal static NetworkView Verify(IRemoteIO io,RemotePlan plan,IRemoteGuard guard,CancellationToken token,bool settling)
         {
             Guarded(guard,token);
             RemoteFault.Require(plan.Matches(io.Read(true),true),"未能证实内核只启用了本次临时配置。");
             for(int i=0;;i++)
             {
                 Guarded(guard,token);
-                var view=io.State(plan.Device,false);
-                RemoteFault.Require(view.Accelerator==plan.Accelerator,"检测到 UU 运行状态变化。");
+                var view=io.State(plan.Device,plan.Persistent);
+                RemoteFault.Require(plan.Persistent || view.Accelerator==plan.Accelerator,"检测到 UU 运行状态变化。");
                 // 空网卡或尚未添加的路由可短暂等待。默认路由或 DNS 变化则立即退出。
                 if(settling && i<9 && view.Key==plan.NetworkKey && !view.OtherEnhancement && !view.UnexpectedDns &&
                     (view.DeviceIndex==0 || !plan.Targets.All(t=>view.Routes.Any(r=>r.Index==view.DeviceIndex && r.Prefix==t))))
@@ -110,84 +113,124 @@ namespace ProxyDock
                     continue;
                 }
                 plan.CheckNetwork(view);
-                return;
+                return view;
             }
         }
 
-        internal static RemoteResult Execute(IRemoteIO io,RemotePreview preview,bool confirmed,CancellationToken token,Action<int> tick)
+        internal static void CheckUi(Func<bool> responsive)
+        {
+            RemoteFault.Require(responsive==null || responsive(),"增强窗口长时间未响应，已停止本次操作。");
+        }
+
+        internal static RemoteResult Execute(IRemoteIO io,RemotePreview preview,bool confirmed,CancellationToken token,
+            Action<int> tick,Action<string> detail=null,Func<bool> responsive=null)
         {
             var report=new RemoteResult { Reason=Stop };
-            IRemoteGuard guard=null;
-            bool acknowledged=false;
             try
             {
                 RemoteFault.Require(confirmed && preview!=null,"请检查后确认游戏已结束，并确认网络影响。");
-                var plan=preview.Plan;
-                token.ThrowIfCancellationRequested();
-                preview.RequireFresh(io.Milliseconds);
-                var next=io.Check(plan.Duration,plan.Device);
-                RemoteFault.Require(next.Signature==preview.Signature,Changed);
-                token.ThrowIfCancellationRequested();
-                long armedAt=io.Milliseconds;
-                guard=io.Arm(next);
-                Guarded(guard,token);
-                long readyAt=io.Milliseconds;
-                long end=armedAt+plan.Duration*1000L;
-                RemoteFault.Require(readyAt-armedAt<15000,"独立恢复进程准备时间过长，请重试。");
-                var finalView=io.State(plan.Device,true);
-                var fresh=RemotePlan.Create(io.Read(true),io.Resolve(),finalView,plan.Duration,plan.Device);
-                RemoteFault.Require(plan.SameProposal(fresh),Changed);
-                io.Apply(plan,true,delegate {
-                    Guarded(guard,token);
-                    preview.RequireFresh(io.Milliseconds);
-                    RemoteFault.Require(io.Milliseconds-readyAt<=4000 && io.Milliseconds<end,
-                        "确认耗时过长，未发送开启请求。");
-                    report.Attempted=true;
-                });
-                acknowledged=true;
-                Verify(io,plan,guard,token,true);
-                report.Verified=true;
-                long checkAt=io.Milliseconds+2000,resolveAt=io.Milliseconds+15000;
-                int displayed=-1;
+                var first=preview;
+                long nextSwap=0;
+                bool replacing=false;
                 while(true)
                 {
-                    Guarded(guard,token);
-                    long now=io.Milliseconds;
-                    if(now>=end) { report.Reason=Limit; break; }
-                    if(now>=checkAt)
+                    var plan=preview.Plan;
+                    token.ThrowIfCancellationRequested();
+                    CheckUi(responsive);
+                    preview.RequireFresh(io.Milliseconds);
+                    var next=io.Check(plan.Duration,plan.Device);
+                    RemoteFault.Require(next.Signature==preview.Signature,Changed);
+                    token.ThrowIfCancellationRequested();
+                    string[] replacement=null;
+                    long armedAt=io.Milliseconds;
+                    bool sent=false,acknowledged=false;
+                    using(var guard=io.Arm(next))
                     {
-                        Verify(io,plan,guard,token,false);
-                        checkAt=io.Milliseconds+2000;
+                        try
+                        {
+                            Guarded(guard,token);
+                            long readyAt=io.Milliseconds;
+                            long end=armedAt+RemoteGuard.Span(plan.Duration);
+                            RemoteFault.Require(readyAt-armedAt<15000,"独立恢复进程准备时间过长，请重试。");
+                            var selected=plan.Selection(io.Resolve());
+                            var finalView=io.State(plan.Device,true);
+                            RemoteFault.Require(!plan.Persistent || finalView.ClientRunning,"ChatGPT 已退出。");
+                            RemoteFault.Require(!replacing || (!finalView.Accelerator && !finalView.Hold),"检测到 UU 或全屏活动，已取消自动切换。");
+                            var fresh=RemotePlan.Create(io.Read(true),selected,finalView,plan.Duration,plan.Device);
+                            RemoteFault.Require(plan.SameProposal(fresh),Changed);
+                            io.Apply(plan,true,delegate {
+                                Guarded(guard,token);
+                                CheckUi(responsive);
+                                preview.RequireFresh(io.Milliseconds);
+                                RemoteFault.Require(io.Milliseconds-readyAt<=4000 && io.Milliseconds<end,
+                                    "确认耗时过长，未发送开启请求。");
+                                report.LastPlan=plan;
+                                report.Attempted=sent=true;
+                                report.Verified=report.Restored=false;
+                            });
+                            acknowledged=true;
+                            Verify(io,plan,guard,token,true);
+                            report.Verified=true;
+                            if(plan.Persistent)
+                            {
+                                var watch=new RemoteSession(io,plan,armedAt,nextSwap,tick,detail,responsive);
+                                watch.Watch(guard,token);
+                                replacement=watch.Replacement;
+                            }
+                            else
+                            {
+                                Timed(io,plan,guard,token,end,tick);
+                                report.Reason=Limit;
+                            }
+                        }
+                        finally
+                        {
+                            if(sent)report.Restored=Restore(io,plan,!acknowledged);
+                        }
                     }
-                    if(now>=resolveAt)
-                    {
-                        string[] current=RemotePlan.Addresses(io.Resolve());
-                        RemoteFault.Require(current.SequenceEqual(plan.Targets.Select(x=>x.Split('/')[0])),
-                            "目标地址已变化。已停止本次增强，未扩展范围。");
-                        resolveAt=io.Milliseconds+15000;
-                    }
-                    int seconds=(int)((end-io.Milliseconds+999)/1000);
-                    if(seconds<=0) { report.Reason=Limit; break; }
-                    if(seconds!=displayed) { tick(seconds); displayed=seconds; }
-                    io.Pause(200,token);
+                    if(replacement==null || !report.Restored)break;
+                    // 已核对撤销并结束旧守护之后才允许重建。恢复失败、用户停止、切换了内核
+                    // 或默认网络、开启 UU 都不能沿用之前的自动切换授权。
+                    token.ThrowIfCancellationRequested();
+                    replacing=true;
+                    nextSwap=io.Milliseconds+90000;
+                    string device="PD-"+Guid.NewGuid().ToString("N").Substring(0,12);
+                    preview=io.Check(RemotePlan.Continuous,device);
+                    RemoteFault.Require(preview.Identity==first.Identity && preview.Plan.NetworkKey==first.Plan.NetworkKey &&
+                        preview.Plan.BaseKey==first.Plan.BaseKey && !preview.Plan.Accelerator &&
+                        replacement.SequenceEqual(preview.Plan.Targets.Select(t=>t.Split('/')[0])),
+                        "切换期间网络环境或地址又有变化，已停止，请重新检查。");
                 }
             }
             catch(OperationCanceledException) { report.Reason=Stop; }
             catch(Exception ex) { report.Reason=RemoteFault.Safe(ex); }
-            finally
-            {
-                try
-                {
-                    if(report.Attempted)
-                        report.Restored=Restore(io,preview.Plan,!acknowledged);
-                }
-                finally
-                {
-                    // 正常路径由主进程自行检查恢复。异常退出时，守护进程收到 EOF 后接管恢复。
-                    if(guard!=null)guard.Dispose();
-                }
-            }
             return report;
+        }
+
+        static void Timed(IRemoteIO io,RemotePlan plan,IRemoteGuard guard,CancellationToken token,long end,Action<int> tick)
+        {
+            long checkAt=io.Milliseconds+2000,resolveAt=io.Milliseconds+15000;
+            int displayed=-1;
+            while(true)
+            {
+                Guarded(guard,token);
+                long now=io.Milliseconds;
+                if(now>=end)return;
+                if(now>=checkAt)
+                {
+                    Verify(io,plan,guard,token,false);
+                    checkAt=io.Milliseconds+2000;
+                }
+                if(now>=resolveAt)
+                {
+                    RemoteFault.Require(plan.CoversCurrent(io.Resolve()),"目标地址已变化。已停止本次增强，未扩展范围。");
+                    resolveAt=io.Milliseconds+15000;
+                }
+                int seconds=(int)((end-io.Milliseconds+999)/1000);
+                if(seconds<=0)return;
+                if(seconds!=displayed) { tick(seconds);displayed=seconds; }
+                io.Pause(200,token);
+            }
         }
     }
 }

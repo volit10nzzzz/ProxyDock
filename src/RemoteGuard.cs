@@ -19,6 +19,9 @@ namespace ProxyDock
         static extern ulong GetTickCount64();
 
         VergeClient service;
+        readonly bool restoreOnly;
+        internal bool OnlyV4;
+        internal WindowsRemote(bool recovery=false) { restoreOnly=recovery; }
         public long Milliseconds { get { return (long)GetTickCount64(); } }
         public RemotePreview Check(int duration,string device)
         {
@@ -26,6 +29,25 @@ namespace ProxyDock
             var config=next.Read(true);
             var addresses=Resolve();
             var view=State(device,true);
+            if(duration==RemotePlan.Continuous)
+            {
+                RemoteFault.Require(view.ClientRunning,"请先打开 ChatGPT 桌面应用，并在此电脑选择要控制的设备。");
+                var candidates=RemoteDns.Candidates(addresses);
+                if(restoreOnly)
+                {
+                    // 恢复进程不做外部证书探测。自行查询系统地址后核对相同或更小的清单。
+                    addresses=OnlyV4?candidates.Where(ip=>ip.Contains(".")).ToArray():candidates;
+                }
+                else
+                {
+                    addresses=RemoteDns.Stable(candidates,ips=>{
+                        RemotePlan.Create(config,ips,view,duration,device);
+                        return RemoteDns.Verified(next,ips);
+                    },Resolve);
+                    view=State(device,true);
+                    RemoteFault.Require(view.ClientRunning,"检查期间 ChatGPT 已退出，请重新打开后检查。");
+                }
+            }
             var plan=RemotePlan.Create(config,addresses,view,duration,device);
             service=next;
             return new RemotePreview(next.Identity,plan,Milliseconds);
@@ -33,8 +55,17 @@ namespace ProxyDock
         public Map Read(bool strict) { return service.Read(strict); }
         public NetworkView State(string device,bool includeTcp) { return WindowsNetwork.Read(device,includeTcp); }
         public string[] Resolve() { return WindowsNetwork.Resolve(); }
+        public string[] Prove(string[] fresh)
+        {
+            RemoteFault.Require(!restoreOnly,"恢复进程不探测新地址。");
+            return RemoteDns.Verified(service,fresh);
+        }
         public IRemoteGuard Arm(RemotePreview preview) { return RemoteGuard.Launch(preview,Milliseconds); }
-        public void Apply(RemotePlan plan,bool on,Action send) { service.Apply(plan,on,send); }
+        public void Apply(RemotePlan plan,bool on,Action send)
+        {
+            RemoteFault.Require(!on || !restoreOnly,"恢复进程不能开启增强。");
+            service.Apply(plan,on,send);
+        }
         public void Pause(int ms,CancellationToken token) { token.WaitHandle.WaitOne(ms); }
     }
 
@@ -43,6 +74,12 @@ namespace ProxyDock
     {
         const string Fault="独立恢复进程未能确认本次设置，请重新检查。";
         const string Ready="PD-READY";
+        internal const int LeaseMs=45000;
+        internal const int RenewalMs=8000;
+        internal static long Span(int duration)
+        {
+            return duration==RemotePlan.Continuous?LeaseMs:duration*1000L;
+        }
         readonly Process child;
 
         RemoteGuard(Process process) { child=process; }
@@ -60,8 +97,10 @@ namespace ProxyDock
         }
         internal static string Frame(RemotePreview preview,long until)
         {
-            return JsonData.Write(new Map{{"key",preview.Signature},{"device",preview.Plan.Device},
-                {"seconds",preview.Plan.Duration},{"until",until}});
+            var frame=new Map{{"key",preview.Signature},{"device",preview.Plan.Device},
+                {"seconds",preview.Plan.Duration},{"until",until}};
+            if(preview.Plan.Persistent)frame["v4"]=preview.Plan.V4Only;
+            return JsonData.Write(frame);
         }
         internal static RemoteGuard Launch(RemotePreview preview,long now)
         {
@@ -69,7 +108,7 @@ namespace ProxyDock
             var link=new RemoteGuard(Process.Start(info));
             try
             {
-                link.child.StandardInput.WriteLine(Frame(preview,now+preview.Plan.Duration*1000L));
+                link.child.StandardInput.WriteLine(Frame(preview,now+Span(preview.Plan.Duration)));
                 link.child.StandardInput.Flush();
                 var wait=Task.Run(()=>BoundedInput(link.child.StandardOutput));
                 RemoteFault.Require(wait.Wait(12500) && wait.Result==Ready && link.Alive,Fault);
@@ -81,6 +120,31 @@ namespace ProxyDock
                 throw new RemoteFault(Fault);
             }
         }
+        // 始终只有一个待确认的续约。子进程卡死时不会不断向管道堆积数据。
+        public bool Renew(long until)
+        {
+            try
+            {
+                string cmd="KEEP "+until.ToString(System.Globalization.CultureInfo.InvariantCulture);
+                child.StandardInput.WriteLine(cmd);
+                child.StandardInput.Flush();
+                var reply=Task.Run(()=>BoundedInput(child.StandardOutput));
+                return reply.Wait(2500) && reply.Result==cmd && Alive;
+            }
+            catch { return false; }
+        }
+
+        internal static bool AcceptRenewal(bool enabled,string line,long now,ref long until)
+        {
+            long next;
+            if(!enabled || now>=until || line==null || !line.StartsWith("KEEP ",StringComparison.Ordinal) ||
+                !Int64.TryParse(line.Substring(5),System.Globalization.NumberStyles.None,
+                    System.Globalization.CultureInfo.InvariantCulture,out next) ||
+                next<=until || next>now+LeaseMs || next-now<LeaseMs-5000)return false;
+            until=next;
+            return true;
+        }
+
         public void Dispose()
         {
             try { child.StandardInput.WriteLine("DONE"); child.StandardInput.Flush(); }
@@ -118,12 +182,17 @@ namespace ProxyDock
             string device=JsonData.Get(data,"device") as string;
             string key=JsonData.Get(data,"key") as string;
             object duration=JsonData.Get(data,"seconds");
-            RemoteFault.Require(data.Count==4 && duration is int && RemotePlan.Durations.Contains((int)duration) &&
+            bool persistent=Object.Equals(duration,RemotePlan.Continuous);
+            RemoteFault.Require((persistent?data.Count==5 && JsonData.Get(data,"v4") is bool:data.Count==4) &&
+                duration is int && RemotePlan.Durations.Contains((int)duration) &&
                 Regex.IsMatch(device??"",RemotePlan.DevicePattern) && Regex.IsMatch(key??"",@"\A[A-Za-z0-9+/]{43}=\z"),Fault);
             long until=Deadline(data);
-            RemoteFault.Require(until>io.Milliseconds && until<=io.Milliseconds+(int)duration*1000L,Fault);
+            RemoteFault.Require(until>io.Milliseconds && until<=io.Milliseconds+Span((int)duration),Fault);
+            var windows=io as WindowsRemote;
+            if(windows!=null)windows.OnlyV4=JsonData.Is(data,"v4",true);
             var check=io.Check((int)duration,device);
-            RemoteFault.Require(check.Signature==key && until>io.Milliseconds+6000,Fault);
+            RemoteFault.Require(check.Signature==key && until>io.Milliseconds+6000 &&
+                (!persistent || JsonData.Is(data,"v4",check.Plan.V4Only)),Fault);
             return check;
         }
 
@@ -148,8 +217,12 @@ namespace ProxyDock
                     {
                         if(command.Wait((int)Math.Max(1,Math.Min(500L,until-io.Milliseconds))))
                         {
-                            normal=command.Result=="DONE";
-                            break;
+                            string line=command.Result;
+                            normal=line=="DONE";
+                            if(normal || !AcceptRenewal(preview.Plan.Persistent,line,io.Milliseconds,ref until))break;
+                            Console.Out.WriteLine(line);
+                            Console.Out.Flush();
+                            command=Task.Run(()=>BoundedInput(Console.In));
                         }
                     }
                 }

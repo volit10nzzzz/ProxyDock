@@ -169,6 +169,14 @@ namespace ProxyDock
             finally { foreach(var p in processes) p.Dispose(); }
         }
 
+        internal int VerifiedPort()
+        {
+            RemoteFault.Require(Ports.Owner(pid).Equals("verge-mihomo",StringComparison.OrdinalIgnoreCase) &&
+                Ports.Read().Any(row=>row.Pid==pid && row.Listen && row.LocalPort==port &&
+                    row.Local.Equals(System.Net.IPAddress.Loopback)),Changed);
+            return port;
+        }
+
         internal static Map Tun(Map config,int port,bool preflight)
         {
             if(preflight) RemoteFault.Require(

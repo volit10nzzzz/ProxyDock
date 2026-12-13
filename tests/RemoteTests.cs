@@ -58,6 +58,7 @@ namespace ProxyDock
 
         static void Policy()
         {
+            Check(RemotePlan.Durations.Contains(-1),"按需持续和限时运行分别选择");
             var plan=RemotePlan.Create(Baseline(),Pair(),Before(),90);
             Check(plan.Targets.Length==2 && plan.Targets.Contains("1.1.1.1/32") &&
                 plan.Targets.Contains("2606:4700:4700::1111/128"),"仅生成两个单地址前缀");
@@ -200,7 +201,12 @@ namespace ProxyDock
 
         internal sealed class StandIn : IRemoteIO, IRemoteGuard
         {
-            public int Opened,Started,Stopped,Signalled;
+            public int Opened,Started,Stopped,Signalled,Pulses;
+            public bool MissPulse,Established,Uu,Playing,Hold,NoApp,Attempt,CancelAtRestore;
+            public bool FailProof,ConnectedDuringProof,Shared;
+            public int Proofs;
+            public Action<StandIn> Hook;
+            public bool Renew(long until) { Pulses++;return !MissPulse && Alive && until>Now; }
             public bool Alive { get; set; }
             public bool BadGuard,LostReceipt,FailStop,StopDuringArm,Foreign,EarlyExit,NewRoute,LateChange,DelayRefresh;
             public int Now;
@@ -227,17 +233,31 @@ namespace ProxyDock
             public NetworkView State(string device,bool includeTcp)
             {
                 if(LateChange && includeTcp) { var changed=Before();changed.Accelerator=true;return changed; }
-                if(!JsonData.Is(Tun,"enable",true))return Before();
-                var view=During(Plan);
+                var view=JsonData.Is(Tun,"enable",true)?During(Plan):Before();
+                view.ClientRunning=!NoApp;
+                view.Accelerator=Uu;
+                view.Busy=Playing;
+                view.Hold=Hold;
+                if(Established)view.ClientConnections.Add(IPAddress.Parse(Pair()[0]));
+                if(Shared)view.Connected.Add(IPAddress.Parse("1.0.0.1"));
+                if(Attempt)view.ClientAttempts.Add(IPAddress.Parse(Current[0]));
+                if(view.DeviceIndex==0)return view;
                 if(NewRoute) view.Routes.Add(new NetworkPath("0.0.0.0/1",51,"0.0.0.0",1));
                 if(DelayRefresh && Now<500) view.DeviceIndex=0;
                 return view;
             }
             public string[] Resolve() { return Current; }
+            public string[] Prove(string[] fresh)
+            {
+                Proofs++;
+                if(FailProof)throw new RemoteFault("unverified");
+                if(ConnectedDuringProof)Established=true;
+                return fresh;
+            }
             public IRemoteGuard Arm(RemotePreview preview)
             {
                 Opened++;
-                if(Interactive) Plan=preview.Plan;
+                if(Interactive || preview.Plan.Persistent) Plan=preview.Plan;
                 if(BadGuard)throw new RemoteFault("not ready");
                 if(StopDuringArm) Cancel.Cancel();
                 Alive=!EarlyExit;
@@ -255,6 +275,7 @@ namespace ProxyDock
                 else
                 {
                     Stopped++;
+                    if(CancelAtRestore)Cancel.Cancel();
                     if(FailStop)throw new IOException("no receipt");
                     Tun=Baseline();
                 }
@@ -263,6 +284,7 @@ namespace ProxyDock
             {
                 if(Interactive && token.CanBeCanceled) token.WaitHandle.WaitOne(3200);
                 Now+=ms;
+                if(Hook!=null)Hook(this);
                 if(Now>=StopAt) Cancel.Cancel();
                 if(Started!=0 && Foreign) Tun["device"]="other";
             }
@@ -328,6 +350,197 @@ namespace ProxyDock
             Check(r.Restored && killed.Now<5000 && killed.Stopped==1,"独立进程异常退出，主程序恢复");
         }
 
+        static void Indicators()
+        {
+            string t="2026-11-02T02:06:";
+            var now=new DateTime(2026,11,2,2,6,30,DateTimeKind.Utc);
+            var health=new RemoteHealth(now.AddSeconds(-22));
+            string host=" hostId=remote-control:privatehost-123 ";
+            string ok=host+"hasConnection=true initialized=true next=connected";
+            string fail=host+"hasConnection=false initialized=false next=error";
+            string recent=host+"refreshRecentConversationsFailed=false";
+            health.Accept(t+"01.000Z"+ok,now);
+            health.Accept(t+"31.000Z"+ok,now);
+            health.Accept(t+"10.000Z not-a-host hasConnection=true initialized=true next=connected",now);
+            health.Accept(t+"11.000Z"+host+"hasConnection=true initialized=false next=connecting",now);
+            Check(!health.Result.Contains("初始化成功"),"不将旧记录、未来记录、不明主机或仅 TCP 成功算作远端在线");
+            health.Accept(t+"12.000Z"+recent,now);
+            health.Accept(t+"13.000Z"+ok,now);
+            Check(health.Result.Contains("初始化成功") && !health.Result.Contains("会话列表已刷新"),"初始化和列表刷新单独记录");
+            health.Accept(t+"15.000Z"+recent,now);
+            health.Accept(t+"12.000Z"+fail,now);
+            Check(health.Result.Contains("会话列表已刷新") && !health.Result.Contains("privatehost"),"按时间组合记录且不显示设备信息");
+            health.Accept(t+"16.000Z"+fail,now);
+            Check(!health.Result.Contains("初始化成功") && health.Result.Contains("失败"),"后来的超时覆盖此前成功");
+            health.Accept(t+"18.000Z"+ok.Replace("privatehost","another"),now);
+            Check(health.Result.Contains("多个") && !health.Result.Contains("初始化成功"),"多个主机不混合成一次成功");
+            var view=Before();
+            WindowsNetwork.Connections(view,new[]{
+                new PortRow { Pid=11,Remote=IPAddress.Parse("1.1.1.1"),RemotePort=443,Connecting=true },
+                new PortRow { Pid=11,Remote=IPAddress.Parse("1.1.1.2"),RemotePort=80 },
+                new PortRow { Pid=11,Remote=IPAddress.Parse("::ffff:1.1.1.3"),RemotePort=443 },
+                new PortRow { Pid=11,Remote=IPAddress.Loopback,RemotePort=443 },
+                new PortRow { Pid=12,Remote=IPAddress.Parse("1.1.1.4"),RemotePort=443,Connecting=true },
+                new PortRow { Pid=11,Listen=true,RemotePort=443 }
+            },new HashSet<int>{11});
+            Check(view.ClientRunning && view.ClientConnections.Single().ToString()=="1.1.1.3" &&
+                view.ClientAttempts.Single().ToString()=="1.1.1.1" && view.Connected.Count==4,
+                "只认客户端向外部 443 的实际连接，排除普通代理、监听和其他应用");
+            Check(RemoteDns.Request(Pair()[0]).StartsWith("CONNECT 1.1.1.1:443 ") &&
+                RemoteDns.Request(Pair()[1]).StartsWith("CONNECT [2606:4700:4700::1111]:443 "),
+                "证书握手按系统地址连接，域名固定由应用验证");
+            Refuse(()=>RemoteDns.Request("10.0.0.5"),"不向代理提交内网地址");
+            Refuse(()=>RemoteDns.Request("1.1.1.1\r\nHost: example.com"),"不允许注入其他目标");
+            foreach(var line in new[]{"HTTP/1.1 2000 invalid\r\n\r\n","HTTP/1.1 407 Proxy\r\n\r\n",
+                "HTTP/1.1 302 Found\r\n\r\n","HTTP/1.1 200 OK\r\n","HTTP/1.1 200 OK\r\n"+new string('x',8192)+"\r\n\r\n"})
+                Check(!RemoteDns.AcceptProxy(new MemoryStream(Encoding.ASCII.GetBytes(line))),"认证、重定向、截断和异常响应均拒绝");
+            Check(RemoteDns.AcceptProxy(new MemoryStream(Encoding.ASCII.GetBytes("HTTP/1.1 200 Connection established\r\n\r\n"))),
+                "只在本机混合端口确认接通后验证远端证书");
+        }
+
+        static void ContinuousPolicy()
+        {
+            Check(RemoteDns.Protocol==System.Security.Authentication.SslProtocols.Tls12,
+                "独立 EXE 与交互宿主均显式使用 TLS 1.2，避免旧版框架默认 SSL3 和 TLS 1.0");
+            int attempts=0;
+            var proof=RemoteDns.Stable(Pair(),ips=>{attempts++;return ips;},()=>new[]{"1.0.0.1",Pair()[1]});
+            Check(attempts==2 && proof[0]=="1.0.0.1","验证过程中换址时只读复核一次，不带用旧证书结果");
+            attempts=0;
+            Refuse(()=>RemoteDns.Stable(Pair(),ips=>ips,()=>new[]{"1.0.0."+(++attempts),Pair()[1]}),
+                "预检期间连续变化时拒绝写入");
+            attempts=0;
+            Refuse(()=>RemoteDns.Stable(Pair(),ips=>{attempts++;throw new RemoteFault("failed");},Pair),
+                "校验失败不临时接受任何地址");
+            Check(attempts==1,"不重复探测固定失败地址");
+            var origin=Before();
+            var v4=RemotePlan.Create(Baseline(),Pair().Take(1),origin,-1);
+            Check(v4.Persistent && v4.V4Only && v4.Targets.SequenceEqual(new[]{"1.1.1.1/32"}) &&
+                JsonData.Strings(v4.Patch(true),"inet6-address").Length==0 &&
+                v4.Patch(true).ContainsKey("inet6-address"),"只增强 IPv4 时清空临时接口的 IPv6 网段，不能隐式接管默认路由");
+            Check(JsonData.Strings(v4.Patch(false),"inet6-address").SequenceEqual(new[]{"fd00:abcd::1/126"}) &&
+                v4.Matches(v4.Active,true),"退出恢复原始虚拟网卡 IPv6 配置");
+            var omitted=v4.Active;
+            omitted.Remove("inet6-address");
+            Check(v4.Owns(omitted),"识别内核省略的空 IPv6 配置");
+            omitted["inet6-address"]=new[]{"fd00:ffff::1/126"};
+            Check(!v4.Owns(omitted),"IPv6 网段被别人修改时不覆盖");
+            v4.CheckNetwork(During(v4));
+            var broad=During(v4);
+            broad.Routes.Add(new NetworkPath("::/0",51,"::",2));
+            Refuse(()=>v4.CheckNetwork(broad),"单栈模式也拒绝额外 IPv6 默认路由");
+            Refuse(()=>RemotePlan.Create(Baseline(),Pair().Skip(1),origin,-1),"不支持没有明确 IPv4 目标的增强");
+            Refuse(()=>RemotePlan.Create(Baseline(),new[]{"198.18.0.1"},origin,-1),"持续运行拒绝虚假 IPv4 地址");
+            var addresses=RemoteDns.Candidates(new[]{"1.1.1.1","2001::1","::1","fc00::123","1.1.1.1"});
+            Check(addresses.SequenceEqual(new[]{"1.1.1.1"}),"异常 IPv6 不进入路由，也不阻断 IPv4");
+            Refuse(()=>RemoteDns.Candidates(new[]{"127.0.0.1","1.1.1.1"}),"IPv4 有本地记录时拒绝，不尝试探测");
+            Refuse(()=>RemoteDns.Candidates(new[]{"1.1.1.1","not:a:host"}),"拒绝伪造的主机名");
+            Refuse(()=>RemoteDns.Candidates(Enumerable.Range(1,13).Select(i=>"1.1.1."+i)),"限制候选目标数量");
+            Check(RemoteDns.Select(Pair(),ip=>ip.Contains(".")).SequenceEqual(new[]{"1.1.1.1"}),"IPv6 证书不可用时仅保留验证成功的 IPv4");
+            Refuse(()=>RemoteDns.Select(Pair(),ip=>ip.Contains(":")),"IPv4 证书不通过拒绝开启");
+            Refuse(()=>RemoteDns.Select(new[]{"1.1.1.1","1.0.0.1"},ip=>ip=="1.1.1.1"),"不接管未全部验证的 IPv4 记录");
+            Check(RemoteDns.Select(Pair(),ip=>true).SequenceEqual(Pair()),"两类都通过验证时使用完整目标");
+            Check(v4.CoversCurrent(new[]{"1.1.1.1","2001::2"}) && !v4.CoversCurrent(new[]{"1.0.0.1"}),
+                "只增强 IPv4 时不因 IPv6 轮换重建网卡");
+            var game=Before();
+            Check(WindowsNetwork.BlockStart(3,false) && WindowsNetwork.BlockStart(5,true) &&
+                !WindowsNetwork.BlockStart(2,false) && !WindowsNetwork.BlockStart(5,false) &&
+                WindowsNetwork.BlockStart(1,false),"全屏通知可由手动确认，独占游戏、锁屏和已知游戏仍禁止开启");
+            game.Busy=true;
+            Refuse(()=>RemotePlan.Create(Baseline(),Pair(),game,-1),"全屏或游戏活动时不启动增强");
+        }
+
+        static StandIn LongRun(int stop)
+        {
+            var io=new StandIn { StopAt=stop };
+            io.Plan=RemotePlan.Create(io.Tun,Pair(),Before(),-1);
+            return io;
+        }
+
+        static void ContinuousLifecycle()
+        {
+            var run=LongRun(3700000);
+            var result=run.Start(true);
+            Check(result.Verified && result.Restored && run.Started==1 && run.Stopped==1 && run.Now>=3700000 &&
+                run.Pulses>300 && run.Updates.First()==-1,"模拟超过一小时，保持原连接并续约，停止只恢复一次");
+            var loss=LongRun(120000);
+            loss.MissPulse=true;
+            result=loss.Start(true);
+            Check(result.Restored && loss.Now<45000 && loss.Stopped==1,"恢复进程不响应时尽快撤销");
+            var frozen=LongRun(120000);
+            frozen.Hook=x=>{ if(x.Now>=5000 && x.Now<6000) x.Now+=60000; };
+            result=frozen.Start(true);
+            Check(result.Restored && frozen.Now<80000 && frozen.Pulses<=1,"主进程卡顿或长时睡眠后拒绝追补续约");
+            var ui=LongRun(170000);
+            result=RemoteRun.Execute(ui,ui.Preview,true,ui.Cancel.Token,n=>{},null,()=>ui.Now<15000);
+            Check(result.Restored && ui.Now<30000 && ui.Stopped==1 && ui.Pulses==1,
+                "窗口失去响应时不再续约，并停止此次增强");
+            var neverReady=LongRun(51000);
+            result=RemoteRun.Execute(neverReady,neverReady.Preview,true,neverReady.Cancel.Token,n=>{},null,()=>false);
+            Check(!result.Attempted && neverReady.Started==0,"开启前界面不再响应时不得发送请求");
+            var open=LongRun(125000);
+            open.Hook=x=>{ x.Established=true; x.Current=new[]{"1.0.0.1",Pair()[1]}; };
+            result=open.Start(true);
+            Check(result.Restored && open.Now>=125000 && open.Started==1 && open.Stopped==1,
+                "地址变化不打断 ChatGPT 正在使用的 TCP 连接");
+            var uu=LongRun(155000);
+            uu.Hook=x=>{ x.Uu=true; x.Attempt=true; x.Current=new[]{"1.0.0.1",Pair()[1]}; };
+            result=uu.Start(true);
+            Check(result.Restored && uu.Now>=155000 && uu.Started==1 && uu.Stopped==1,"UU 进程启动后不自动换路由，不因进程变化立即切网");
+            var game=LongRun(155000);
+            game.Hook=x=>{ x.Playing=true; x.Attempt=true; x.Current=new[]{"1.0.0.1",Pair()[1]}; };
+            result=game.Start(true);
+            Check(result.Restored && game.Now>=155000 && game.Started==1,"全屏游戏期间冻结自动重建");
+            var notification=LongRun(155000);
+            notification.Hook=x=>{x.Hold=true; x.Attempt=true; x.Current=new[]{"1.0.0.1",Pair()[1]};};
+            result=notification.Start(true);
+            Check(result.Restored && notification.Started==1 && notification.Now>=155000,"系统忙碌时也不自动重建");
+            var offline=LongRun(90000);
+            offline.Hook=x=>x.NoApp=x.Now>=2000;
+            result=offline.Start(true);
+            Check(result.Restored && offline.Now<35000 && offline.Stopped==1,"ChatGPT 持续退出后自动恢复");
+            var noise=LongRun(150000);
+            noise.Hook=x=>{ x.Current=new[]{"1.0.0.1",Pair()[1]}; };
+            result=noise.Start(true);
+            Check(result.Restored && noise.Started==1 && noise.Now>=150000,"只有 DNS 漂移、没有 ChatGPT 重试时不改网卡");
+            var retry=LongRun(149000);
+            retry.Hook=x=>{ x.Attempt=true; x.Current=new[]{"1.0.0.1",Pair()[1]}; };
+            result=retry.Start(true);
+            Check(result.Restored && retry.Now>=149000 && retry.Started==2 && retry.Stopped==2 &&
+                retry.Plan.Targets.Contains("1.0.0.1/32") && !retry.Plan.Targets.Contains("1.1.1.1/32") &&
+                retry.Signalled==2,"无原连接且观察到新地址重试，先恢复再复核，只替换不累积");
+            var uncertain=LongRun(120000);
+            uncertain.FailStop=true;
+            uncertain.Hook=retry.Hook;
+            result=uncertain.Start(true);
+            Check(!result.Restored && uncertain.Started==1 && result.LastPlan.Device==uncertain.Plan.Device && result.LastPlan.Owns(uncertain.Tun),
+                "撤销结果未知，不启动新一轮并保留准确恢复凭据");
+            var abort=LongRun(120000);
+            abort.Hook=x=>{retry.Hook(x);if(x.Stopped>0)x.Cancel.Cancel();};
+            abort.CancelAtRestore=true;
+            result=abort.Start(true);
+            Check(result.Restored && abort.Started==1,"切换期间收到停止请求，不再开启");
+            var lateDns=LongRun(100000);
+            lateDns.FailProof=true;
+            lateDns.Hook=retry.Hook;
+            result=lateDns.Start(true);
+            Check(result.Restored && lateDns.Started==1 && lateDns.Proofs==1 && lateDns.Now>=100000,
+                "换址前验证失败，保持原网卡，避免持续重试");
+            var race=LongRun(110000);
+            race.ConnectedDuringProof=true;
+            race.Hook=retry.Hook;
+            result=race.Start(true);
+            Check(result.Restored && race.Started==1 && race.Proofs==1,"新地址验证中旧会话恢复，放弃换址");
+            var foreignUse=LongRun(140000);
+            foreignUse.Shared=true;
+            foreignUse.Hook=retry.Hook;
+            result=foreignUse.Start(true);
+            Check(result.Restored && foreignUse.Started==1 && foreignUse.Proofs==0,"其他程序占用新地址时不接管");
+            var clash=LongRun(120000);
+            clash.Hook=x=>{ retry.Hook(x);x.Identity="new-service"; };
+            result=clash.Start(true);
+            Check(result.Restored && clash.Started==1,"不同内核实例不能沿用上一轮的同意");
+        }
+
         static StandIn Fixture()
         {
             var sim=new StandIn();
@@ -335,17 +548,69 @@ namespace ProxyDock
             return sim;
         }
 
-        static int FakeGuard(bool foreign,bool timeout)
+        static int FakeGuard(string flag)
         {
+            bool foreign=flag=="--fake-external",timeout=flag=="--fake-timeout";
             var sim=Fixture();
+            bool persistent=new[]{"--fake-renew","--fake-expire","--fake-broken","--fake-invalid"}.Contains(flag);
+            if(persistent)sim.Plan=RemotePlan.Create(Baseline(),Pair(),Before(),-1,"PD-0123456789ab");
             int result=RemoteGuard.Run(()=>sim,delegate {
                 sim.Tun=sim.Plan.Active;
                 if(foreign)sim.Tun["device"]="unrelated";
                 if(timeout)sim.Now=90000;
+                if(persistent)sim.Now=flag=="--fake-expire"?45000:8000;
             });
             if(sim.Started!=0 || (foreign && sim.Stopped!=0)) return 21;
             if(!foreign && sim.Stopped!=1) return 22;
             return result;
+        }
+
+        static void ContinuousGuard()
+        {
+            var sim=LongRun(50000);
+            var preview=sim.Preview;
+            string frame=RemoteGuard.Frame(preview,45000);
+            Check(RemoteGuard.Validate(sim,frame).Signature==preview.Signature &&
+                !frame.Contains("2606:") && frame.Length<300,"持续模式签名独立校验，没有用户地址或凭据");
+            Refuse(()=>RemoteGuard.Validate(sim,RemoteGuard.Frame(preview,45001)),"持续模式不能无限延长首次保护期限");
+            var invalid=JsonData.Read(frame); invalid["v4"]=true;
+            Refuse(()=>RemoteGuard.Validate(sim,JsonData.Write(invalid)),"守护不能接受与签名矛盾的单栈标记");
+            long deadline=45000;
+            foreach(string cmd in new[]{"KEEP 45000","KEEP 90000","KEEP 123","KEEP -1","PULSE","KEEP  53000","KEEP 5e4",null})
+                Check(!RemoteGuard.AcceptRenewal(true,cmd,8000,ref deadline) && deadline==45000,"拒绝越时、重放、无效或空心跳");
+            Check(!RemoteGuard.AcceptRenewal(false,"KEEP 53000",8000,ref deadline),"限时运行拒绝被转换为持续运行");
+            Check(RemoteGuard.AcceptRenewal(true,"KEEP 53000",8000,ref deadline) && deadline==53000,"限期内心跳可续约");
+            Check(!RemoteGuard.AcceptRenewal(true,"KEEP 98000",53000,ref deadline) && deadline==53000,
+                "到期后的迟到消息不能恢复租期");
+            string own=System.Reflection.Assembly.GetExecutingAssembly().Location;
+            var fixedPlan=RemotePlan.Create(Baseline(),Pair(),Before(),-1,"PD-0123456789ab");
+            var fixedPreview=new RemotePreview("verified",fixedPlan,0);
+            foreach(var flag in new[]{"--fake-renew","--fake-expire","--fake-broken","--fake-invalid"})
+            {
+                using(var process=Process.Start(RemoteGuard.Hidden(own,flag)))
+                {
+                    process.StandardInput.WriteLine(RemoteGuard.Frame(fixedPreview,45000));
+                    process.StandardInput.Flush();
+                    var reply=process.StandardOutput.ReadLineAsync();
+                    Check(reply.Wait(9000) && reply.Result=="PD-READY","独立持续守护进程就绪 "+flag);
+                    if(flag=="--fake-renew")
+                    {
+                        process.StandardInput.WriteLine("KEEP 53000");
+                        process.StandardInput.Flush();
+                        var receipt=process.StandardOutput.ReadLineAsync();
+                        Check(receipt.Wait(5000) && receipt.Result=="KEEP 53000","独立子进程确认保护期限");
+                        process.StandardInput.WriteLine("DONE");
+                        process.StandardInput.Flush();
+                    }
+                    else if(flag=="--fake-invalid")
+                    {
+                        process.StandardInput.WriteLine("KEEP 99999999");
+                        process.StandardInput.Flush();
+                    }
+                    else if(flag=="--fake-broken")process.StandardInput.Close();
+                    Check(process.WaitForExit(10000) && process.ExitCode==0,"续约、失联、超期或协议错误均能撤销 "+flag);
+                }
+            }
         }
 
         static void GuardTests()
@@ -488,12 +753,16 @@ namespace ProxyDock
         {
             try
             {
-                if(args.Length==1 && args[0].StartsWith("--fake-")) return FakeGuard(args[0]=="--fake-external",args[0]=="--fake-timeout");
+                if(args.Length==1 && args[0].StartsWith("--fake-")) return FakeGuard(args[0]);
                 Console.OutputEncoding = new UTF8Encoding(false);
                 Policy();
                 Messages();
                 Lifecycle();
+                Indicators();
+                ContinuousPolicy();
+                ContinuousLifecycle();
                 GuardTests();
+                ContinuousGuard();
                 SerializeWrites();
                 PipeDiscovery();
                 PipeRoundTrip();

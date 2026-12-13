@@ -68,6 +68,66 @@ namespace ProxyDock
             return ps.Length>0;
         }
 
+        [DllImport("shell32.dll",ExactSpelling=true)]
+        static extern int SHQueryUserNotificationState(out int state);
+
+        internal static bool BlockStart(int state,bool knownGame)
+        {
+            // 普通全屏应用也会返回“忙碌”。它只能禁止自动重建，不能据此断定用户在游戏。
+            return knownGame || (state!=2 && state!=5);
+        }
+
+        static void Activity(NetworkView view)
+        {
+            int state;
+            try
+            {
+                if(SHQueryUserNotificationState(out state)!=0)state=0;
+                view.Busy=BlockStart(state,HasProcess("r5apex") || HasProcess("r5apex_dx12"));
+                view.Hold=state!=5;
+            }
+            catch { view.Busy=view.Hold=true; }
+        }
+
+        static HashSet<int> Clients()
+        {
+            var ids=new HashSet<int>();
+            string pf=Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles),
+                @"WindowsApps\OpenAI.Codex_");
+            string desktop=Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
+                @"Programs\ChatGPT\ChatGPT.exe");
+            var ps=Process.GetProcessesByName("ChatGPT");
+            try
+            {
+                foreach(var p in ps)
+                    try
+                    {
+                        string path=p.MainModule.FileName;
+                        if(path.Equals(desktop,StringComparison.OrdinalIgnoreCase) ||
+                            (path.StartsWith(pf,StringComparison.OrdinalIgnoreCase) &&
+                             path.EndsWith(@"__2p2nqsd0c76g0\app\ChatGPT.exe",StringComparison.OrdinalIgnoreCase) &&
+                             path.Substring(pf.Length).Split('\\').Length==3)) ids.Add(p.Id);
+                    }
+                    catch(InvalidOperationException) { }
+                    catch(Win32Exception) { }
+            }
+            finally { foreach(var p in ps)p.Dispose(); }
+            return ids;
+        }
+
+        internal static void Connections(NetworkView view,IEnumerable<PortRow> rows,HashSet<int> clients)
+        {
+            view.ClientRunning=clients.Count>0;
+            foreach(var row in rows.Where(r=>!r.Listen))
+            {
+                var ip=row.Remote.IsIPv4MappedToIPv6?row.Remote.MapToIPv4():row.Remote;
+                bool chat=row.RemotePort==443 && clients.Contains(row.Pid);
+                if(!row.Connecting || !chat)view.Connected.Add(ip);
+                if(chat && !IPAddress.IsLoopback(ip))
+                    (row.Connecting?view.ClientAttempts:view.ClientConnections).Add(ip);
+            }
+        }
+
         internal static NetworkView Read(string expectedDevice,bool includeTcp)
         {
             var view=new NetworkView();
@@ -83,7 +143,8 @@ namespace ProxyDock
                 if(same)
                 {
                     int number=p.GetIPv4Properties().Index;
-                    RemoteFault.Require(view.DeviceIndex==0 && number>0 && p.GetIPv6Properties().Index==number,
+                    RemoteFault.Require(view.DeviceIndex==0 && number>0 &&
+                        (!adapter.Supports(NetworkInterfaceComponent.IPv6) || p.GetIPv6Properties().Index==number),
                         "临时网卡标记冲突，或 IPv4 与 IPv6 接口不一致。");
                     view.DeviceIndex=number;
                     var standard=new[]{"fec0:0:0:ffff::1","fec0:0:0:ffff::2","fec0:0:0:ffff::3"};
@@ -99,8 +160,10 @@ namespace ProxyDock
             }
             RemoteFault.Require(view.Routes.Any(p=>p.Length==0 && retained.Contains(p.Index)),"默认出口未就绪。");
             if(includeTcp)
-                foreach(var row in Ports.Read().Where(r=>!r.Listen))
-                    view.Connected.Add(row.Remote.IsIPv4MappedToIPv6 ? row.Remote.MapToIPv4() : row.Remote);
+            {
+                Connections(view,Ports.Read(true),Clients());
+                Activity(view);
+            }
             view.Accelerator=HasProcess("uu") || HasProcess("uu_neths_helper");
             return view;
         }
@@ -111,7 +174,7 @@ namespace ProxyDock
             try
             {
                 var lookup=Dns.GetHostAddressesAsync(RemotePlan.Domain);
-                if(lookup.Wait(4300)) return RemotePlan.Addresses(lookup.Result.Select(ip=>ip.ToString()));
+                if(lookup.Wait(4300))return lookup.Result.Select(ip=>ip.ToString()).ToArray();
             }
             catch(AggregateException) { }
             throw new RemoteFault("暂时无法解析 chatgpt.com，请检查网络后重试。");

@@ -127,7 +127,9 @@ namespace ProxyDock
         internal readonly List<IPAddress> Connected=new List<IPAddress>();
         internal int DeviceIndex;
         internal bool OtherEnhancement, UnexpectedDns;
-        internal bool Accelerator;
+        internal bool Accelerator, Busy, Hold, ClientRunning;
+        internal readonly List<IPAddress> ClientConnections=new List<IPAddress>();
+        internal readonly List<IPAddress> ClientAttempts=new List<IPAddress>();
         internal string Key
         {
             get
@@ -143,7 +145,10 @@ namespace ProxyDock
         internal const string Domain="chatgpt.com";
         internal const string CoreVersion="v1.19.33";
         internal const string DevicePattern=@"\APD-[0-9a-f]{12}\z";
-        internal static readonly int[] Durations={90,600,1800};
+        internal const int Continuous=-1;
+        internal static readonly int[] Durations={Continuous,90,600,1800};
+        internal bool Persistent { get { return Duration==Continuous; } }
+        internal bool V4Only { get { return Persistent && !prefixes.Any(p=>p.Contains(":")); } }
         internal readonly string Device;
         readonly string[] prefixes;
         internal string[] Targets { get { return (string[])prefixes.Clone(); } }
@@ -161,7 +166,7 @@ namespace ProxyDock
             Net("224.0.0.0/3"),Net("2001::/23"),Net("2001:db8::/32"),Net("2002::/16"),Net("3fff::/20")
         };
         static NetworkPath Net(string name) { return new NetworkPath(name,0,"",0); }
-        static IPAddress PublicAddress(string raw)
+        internal static IPAddress PublicAddress(string raw)
         {
             IPAddress ip;
             if(String.IsNullOrEmpty(raw) || raw.Length>48 || raw.Contains("%") || !IPAddress.TryParse(raw,out ip) ||
@@ -193,9 +198,12 @@ namespace ProxyDock
             baseline=JsonData.Read(JsonData.Write(before));
             CheckBaseline(baseline);
             BaseKey=JsonData.Signature(baseline);
-            targets=Addresses(addresses).Select(IPAddress.Parse).ToArray();
+            var selected=addresses.Select(s=>PublicAddress(s).ToString()).ToArray();
+            targets=(Persistent?RemoteDns.Candidates(selected):Addresses(selected)).Select(IPAddress.Parse).ToArray();
+            RemoteFault.Require(!view.Busy,"检测到全屏、游戏或演示活动，请结束后再开启。");
             prefixes=targets.Select(a=>a.ToString()+(a.AddressFamily==AddressFamily.InterNetwork?"/32":"/128")).ToArray();
             subnets=new [] { Net(JsonData.Strings(baseline,"inet4-address").Single()),Net(JsonData.Strings(baseline,"inet6-address").Single()) };
+            if(V4Only)subnets=subnets.Take(1).ToArray();
             RemoteFault.Require(!targets.Any(ip=>subnets.Any(n=>n.Covers(ip))),"目标地址与临时网卡网段重叠。");
             RemoteFault.Require(view.DeviceIndex==0 && !view.OtherEnhancement && view.Routes.Any(r=>r.Length==0),
                 "检测到已有增强网卡，或系统没有默认出口。");
@@ -243,10 +251,14 @@ namespace ProxyDock
 
         internal Map Patch(bool enable)
         {
-            return new Map { {"device",enable?Device:""},{"enable",enable},{"auto-route",true},
+            var patch=new Map { {"device",enable?Device:""},{"enable",enable},{"auto-route",true},
                 {"auto-detect-interface",true},{"strict-route",false},{"dns-mode",enable?"disabled":""},
                 {"dns-hijack",enable ? new string[0] : JsonData.Strings(baseline,"dns-hijack")},
                 {"route-address",enable ? Targets : new string[0]} };
+            // 双栈网卡缺少 IPv6 目标时，sing-tun 会生成宽范围 IPv6 路由。
+            // IPv4 单栈必须连同临时接口的 IPv6 网段一起清空，退出时按原值恢复。
+            if(V4Only)patch["inet6-address"]=enable?new string[0]:JsonData.Strings(baseline,"inet6-address");
+            return patch;
         }
         internal Map Active
         {
@@ -274,6 +286,11 @@ namespace ProxyDock
             {
                 if(!JsonData.Is(copy,"device",Device) || !JsonData.Is(copy,"dns-mode","disabled") ||
                     !JsonData.Empty(JsonData.Get(copy,"strict-route")) || !JsonData.Empty(JsonData.Get(copy,"dns-hijack"))) return false;
+                if(V4Only)
+                {
+                    if(JsonData.Strings(copy,"inet6-address").Length!=0)return false;
+                    copy["inet6-address"]=new string[0];
+                }
                 var addrs=JsonData.Strings(copy,"route-address");
                 if(!addrs.OrderBy(x=>x,StringComparer.Ordinal).SequenceEqual(Targets.OrderBy(x=>x,StringComparer.Ordinal)))return false;
                 copy["route-address"]=Targets;
@@ -292,6 +309,26 @@ namespace ProxyDock
             var copy=new Map(live);
             copy["enable"]=true;
             return Matches(copy,true);
+        }
+
+        // TLS 复核后采用 IPv4 单栈时，未采用的 IPv6 轮换不构成扩权。
+        internal string[] Selection(IEnumerable<string> answers)
+        {
+            if(!Persistent)return Addresses(answers);
+            return RemoteDns.Candidates(answers).Where(s=>!V4Only || s.Contains(".")).ToArray();
+        }
+        internal bool CoversCurrent(IEnumerable<string> answers)
+        {
+            return Selection(answers).SequenceEqual(targets.Select(ip=>ip.ToString()));
+        }
+        internal bool HasConnection(NetworkView view)
+        {
+            return view.ClientConnections.Any(ip=>targets.Contains(ip));
+        }
+        internal bool ReconnectsTo(NetworkView view,IEnumerable<string> fresh)
+        {
+            var next=new HashSet<string>(fresh);
+            return view.ClientAttempts.Any(ip=>!targets.Contains(ip) && next.Contains(ip.ToString()));
         }
 
         internal bool SameProposal(RemotePlan other)
