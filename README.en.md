@@ -2,22 +2,42 @@
 
 **Choose a proxy for each Windows app and keep your usual shortcuts for everything else.**
 
+**[Download ProxyDock.exe for Windows](https://github.com/volit10nzzzz/ProxyDock/releases/latest/download/ProxyDock.exe)** · [ZIP package](https://github.com/volit10nzzzz/ProxyDock/releases/latest/download/ProxyDock-windows.zip) · [SHA-256 checksums](https://github.com/volit10nzzzz/ProxyDock/releases/latest/download/SHA256SUMS.txt) · [Release notes](https://github.com/volit10nzzzz/ProxyDock/releases/latest)
+
 [简体中文](README.md) · English · [Build and run](#build-and-run) · [Desktop shortcut](#optional-desktop-shortcut) · [Stop and recover](#stop-and-recover) · [MIT](LICENSE)
 
 ProxyDock finds existing proxies on your PC. You can launch a browser through Clash, use a fixed proxy for a development tool, and still open a game through its usual launcher. Ordinary app assignments pass settings to the new process. They leave the Windows proxy, routes and DNS settings alone.
 
 If ChatGPT can send messages but gets stuck connecting to a Mac, see [optional remote mode](#optional-remote-mode-for-chatgpt-and-codex). It temporarily changes routes to selected IP addresses and requires a specific Clash Verge setup.
 
+## Run the download
+
+Use a Windows 10 or 11 desktop with .NET Framework 4.8 or newer.
+
+- **Single EXE** — Save `ProxyDock.exe` in a folder you plan to keep and double-click it to open the manager. No installation or compilation is required. App shortcuts depend on the location of this executable.
+- **ZIP package** — Extract the whole archive and open `dist\ProxyDock.exe`. It includes a quick start guide, the MIT license and the optional `install.ps1` script for the [desktop shortcut](#optional-desktop-shortcut).
+
+<details>
+<summary>Verify your download</summary>
+
+The EXE is unsigned. Use this project's GitHub Releases page. Run the following command in the download folder and compare the result with the matching entry in `SHA256SUMS.txt` from the same release. For the ZIP, substitute `ProxyDock-windows.zip`. If the hashes differ, do not run the file.
+
+```powershell
+Get-FileHash -Algorithm SHA256 -LiteralPath .\ProxyDock.exe
+```
+
+</details>
+
 ## Build and run
 
-Use a Windows 10 or 11 desktop with .NET Framework 4.8 or newer. Download and extract the source or clone the repository. Open a regular PowerShell window in the repository root.
+To build from source, download and extract the source archive or clone the repository. Open a regular PowerShell window in the repository root.
 
 ```powershell
 .\build.ps1
 .\dist\ProxyDock.exe
 ```
 
-You can also double-click [build.cmd](build.cmd), then open `dist\ProxyDock.exe`. The offline build uses the C# compiler and WPF included with Windows. It needs no extra SDK or administrator privileges. The resulting single executable is unsigned. Check the source and the file path before running it.
+You can also double-click [build.cmd](build.cmd), then open `dist\ProxyDock.exe`. The offline build uses the C# compiler and WPF included with Windows. It needs no extra SDK or administrator privileges.
 
 ## Assign a proxy
 
@@ -51,7 +71,7 @@ Use browser arguments plus environment variables for compatible Chromium apps, o
 
 ## Optional desktop shortcut
 
-After building, run **one** command. Rerun the other command to switch the shortcut behavior.
+Open PowerShell in the extracted ZIP folder or the built source tree, next to `install.ps1`. Run **one** command. Rerun the other command to switch the shortcut behavior.
 
 | Double-click behavior | PowerShell |
 | --- | --- |

@@ -2,22 +2,42 @@
 
 **在 Windows 上为不同应用选择代理，保留其他应用的启动方式。**
 
+**[下载 Windows 版 ProxyDock.exe](https://github.com/volit10nzzzz/ProxyDock/releases/latest/download/ProxyDock.exe)** · [完整 ZIP 包](https://github.com/volit10nzzzz/ProxyDock/releases/latest/download/ProxyDock-windows.zip) · [SHA-256 校验值](https://github.com/volit10nzzzz/ProxyDock/releases/latest/download/SHA256SUMS.txt) · [版本说明](https://github.com/volit10nzzzz/ProxyDock/releases/latest)
+
 简体中文 · [English](README.en.md) · [从源码运行](#从源码运行) · [安装桌面入口](#安装升级与移除) · [停止与恢复](#停止与恢复) · [实测与排障](docs/verification.md) · [MIT](LICENSE)
 
 ProxyDock 会列出本机发现的代理。你可以让浏览器跟随 Clash，让开发工具使用固定代理，游戏照常从加速器启动。保存分配后，双击专属快捷方式就能沿用设置。普通分配只在启动时传递设置，系统代理、路由和 DNS 保持原样。
 
 如果 ChatGPT 能聊天，连接 Mac 却卡在「初始化安全连接」，可以先查看[远程增强指南](docs/remote.md)。这项可选功能对 Clash 版本有严格要求，开启时会临时改变部分目标地址的路由。
 
+## 下载后直接使用
+
+需要 Windows 10 或 11 桌面环境和 .NET Framework 4.8 或更高版本。
+
+- **只想直接运行**　下载 `ProxyDock.exe`，存到准备长期保留的文件夹，双击打开管理器。无需安装或编译。以后若要使用应用专属快捷方式，请保留 EXE 的位置。
+- **需要桌面入口或离线说明**　下载 `ProxyDock-windows.zip`，完整解压后打开 `dist\ProxyDock.exe`。包内附使用说明、MIT 许可证和可选的 `install.ps1`。创建入口见[安装步骤](#安装升级与移除)。
+
+<details>
+<summary>如何核对下载文件</summary>
+
+发布的 EXE 未签名。请确认下载来自本项目的 GitHub Release。在下载目录打开 PowerShell，把下面命令的输出与同一版本 `SHA256SUMS.txt` 中对应文件的值逐位对比。校验值不一致时请勿运行。下载 ZIP 的用户可把文件名替换成 `ProxyDock-windows.zip`。
+
+```powershell
+Get-FileHash -Algorithm SHA256 -LiteralPath .\ProxyDock.exe
+```
+
+</details>
+
 ## 从源码运行
 
-需要 Windows 10 或 11 桌面环境和 .NET Framework 4.8 或更高版本。下载并解压源码，或克隆仓库。在仓库根目录打开普通 PowerShell 窗口，依次执行下面两行。
+如果希望自己构建，下载并解压源码，或克隆仓库。在仓库根目录打开普通 PowerShell 窗口，依次执行下面两行。
 
 ```powershell
 .\build.ps1
 .\dist\ProxyDock.exe
 ```
 
-也可以双击 [build.cmd](build.cmd)，成功后打开 `dist\ProxyDock.exe`。构建使用 Windows 自带的 C# 编译器和 WPF，无需联网、安装额外 SDK 或授予管理员权限。生成的单文件 EXE 未签名，请核对源码和运行路径。直接打开只会进入管理器。
+也可以双击 [build.cmd](build.cmd)，成功后打开 `dist\ProxyDock.exe`。构建使用 Windows 自带的 C# 编译器和 WPF，无需联网、安装额外 SDK 或授予管理员权限。生成的单文件 EXE 可直接打开管理器。
 
 ## 给第一个应用分配代理
 
@@ -68,7 +88,7 @@ ProxyDock 不提供节点或订阅。目标应用可以忽略启动参数，独�
 
 ## 安装、升级与移除
 
-直接运行无需安装。要在桌面创建 ProxyDock 入口，构建后在仓库根目录 **任选一条** 执行。再次执行另一条可以切换桌面入口的行为。
+要在桌面创建 ProxyDock 入口，在完整 ZIP 解压后的目录或构建完成的源码目录中找到 `install.ps1`，在同一目录打开 PowerShell，**任选一条** 执行。再次执行另一条可以切换桌面入口的行为。
 
 | 双击桌面图标时 | PowerShell 命令 |
 | --- | --- |
