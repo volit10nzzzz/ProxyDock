@@ -1,0 +1,14 @@
+/dist/
+/out/
+/obj/
+/bin/
+.vs/
+*.user
+*.suo
+*.log
+settings*.json
+.env
+.env.*
+*.pfx
+*.snk
+*.local

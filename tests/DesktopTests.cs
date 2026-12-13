@@ -1,0 +1,283 @@
+using System;
+using System.Collections.Generic;
+using System.IO;
+using System.Linq;
+using System.Windows;
+using System.Windows.Controls;
+using System.Windows.Media;
+using System.Windows.Media.Imaging;
+using System.Windows.Threading;
+using System.Windows.Controls.Primitives;
+
+namespace ProxyDock
+{
+    internal static class DesktopTests
+    {
+        static void Assert(bool ok, string label)
+        {
+            if (!ok) throw new Exception(label);
+            Console.WriteLine("OK  " + label);
+        }
+        static Entry Item(Snapshot s, string url, string name, string source, bool active, bool manual)
+        {
+            var entry = Discovery.Merge(s.Entries,Endpoint.Parse(url),source,name,manual);
+            entry.Listening = active;
+            if (active)
+            {
+                entry.Owner = "verge-mihomo";
+                entry.Pid = 1024;
+            }
+            return entry;
+        }
+
+        static void Render(Dashboard dashboard, int width, int height, string name)
+        {
+            var surface = (Grid)dashboard.Window.FindName("Surface");
+            surface.Measure(new Size(width,height));
+            surface.Arrange(new Rect(0,0,width,height));
+            surface.UpdateLayout();
+            var image = new RenderTargetBitmap(width,height,96,96,PixelFormats.Pbgra32);
+            image.Render(surface);
+            var enc = new PngBitmapEncoder();
+            enc.Frames.Add(BitmapFrame.Create(image));
+            using (var file = File.Create(name)) enc.Save(file);
+            Console.WriteLine("RENDER  " + Path.GetFileName(name) + "  " + width + "x" + height);
+        }
+
+        static void Demo()
+        {
+            var s = new Snapshot { SystemProxy = true, Time = DateTime.Today.AddHours(10).AddMinutes(25) };
+            var entry = Item(s, "http://127.0.0.1:7890", "Clash Verge","Clash 配置",true,false);
+            entry.ConfiguredPort = true;
+            entry.Sources.Add("Windows");
+            Item(s,"socks5://127.0.0.1:7891","本地 SOCKS5","手动",false,true);
+            Item(s,"https://proxy.example.org:8443","开发环境","手动",false,true);
+            var cfg = new Settings();
+            var installed = new List<AppItem>();
+            foreach (string label in new[] {"ChatGPT","Visual Studio Code","Google Chrome","Microsoft Edge","PowerShell 7","Git Bash"})
+            {
+                var app = AppItem.Create(label,@"C:\Demo\" + label + ".exe",installed.Count < 4);
+                if (label=="Visual Studio Code") app.Route = "https://proxy.example.org:8443";
+                if (installed.Count < 2) cfg.Apps.Add(app);
+                installed.Add(app);
+            }
+            var view = new Dashboard(null,cfg,true);
+            view.Preview(s,installed);
+            var w = view.Window;
+            Assert(((StackPanel)w.FindName("Entries")).Children.Count==3,"多入口列表");
+            Assert(((StackPanel)w.FindName("Apps")).Children.Count==6,"自动应用和已保存分配合并");
+            Assert(((TextBlock)w.FindName("BestAddress")).Text==entry.Endpoint.Url,"推荐地址");
+            Render(view,1152,813,"out/demo.png");
+            Render(view,970,592,"out/compact.png");
+            ((TextBox)w.FindName("Search")).Text = "ChatGPT";
+            Assert(((StackPanel)w.FindName("Apps")).Children.Count==1,"应用筛选");
+            ((TextBox)w.FindName("Search")).Clear();
+            ((Button)w.FindName("Saved")).RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+            Assert(((StackPanel)w.FindName("Apps")).Children.Count==2,"仅显示已保存");
+            var blank = new Dashboard(null,new Settings(),true);
+            blank.Preview(new Snapshot { Time=s.Time },new List<AppItem>());
+            Assert(!((Button)blank.Window.FindName("Test")).IsEnabled,"无入口时不可发请求");
+            Render(blank,970,592,"out/empty.png");
+            var targets = new List<AppItem>();
+            var test = new Settings();
+            for (int i=0; i<40; i++)
+            {
+                var custom = AppItem.Create("测试应用 " + i, @"C:\Demo\F" + i + ".exe", i%2==0);
+                targets.Add(custom);
+            }
+            var longList = new Dashboard(null,test,true);
+            longList.Preview(s,targets);
+            Render(longList,970,592,"out/list.png");
+            var scroll=(ScrollViewer)longList.Window.FindName("AppScroll");
+            scroll.ScrollToBottom();
+            scroll.UpdateLayout();
+            Assert(scroll.VerticalOffset>0 && scroll.VerticalOffset==scroll.ScrollableHeight,"长列表可滚动到最后一行");
+            var waiting = new Snapshot { Time=s.Time };
+            var after = new Dashboard(null,cfg,true);
+            after.Preview(waiting,installed);
+            var missingApps = (StackPanel)after.Window.FindName("Apps");
+            Assert(Controls<Button>(missingApps).Where(b=>Object.Equals(b.Content,"启动")).All(b=>!b.IsEnabled),
+                "代理不可用时禁用启动");
+            after.Preview(s,installed);
+            Assert(Controls<Button>(missingApps).Any(b=>Object.Equals(b.Content,"启动") && b.IsEnabled),
+                "Clash 启动后刷新可重新启动应用");
+        }
+
+        static IEnumerable<T> Controls<T>(DependencyObject parent) where T:DependencyObject
+        {
+            if (parent is T) yield return (T)parent;
+            foreach (var child in LogicalTreeHelper.GetChildren(parent).OfType<DependencyObject>())
+                foreach (var nested in Controls<T>(child)) yield return nested;
+        }
+
+        static void Click(Button button)
+        {
+            if (button==null || !button.IsEnabled) throw new Exception("Inactive button");
+            button.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+        }
+
+        static void ButtonNamed(Window w, string name)
+        {
+            Click(Controls<Button>(w).Single(b=>Object.Equals(b.Content,name)));
+        }
+
+        static void CaptureForm(Window w, string target)
+        {
+            var root=(FrameworkElement)w.Content;
+            if (root is ScrollViewer) ((ScrollViewer)root).Background=Brushes.White;
+            root.UpdateLayout();
+            if (root.ActualWidth<1 || root.ActualHeight<1) return;
+            var image=new RenderTargetBitmap((int)root.ActualWidth,(int)root.ActualHeight,96,96,PixelFormats.Pbgra32);
+            image.Render(root);
+            var encoder=new PngBitmapEncoder();
+            encoder.Frames.Add(BitmapFrame.Create(image));
+            using (var stream=File.Create(target)) encoder.Save(stream);
+        }
+
+        static void Forms()
+        {
+            string temp=Path.Combine(Path.GetTempPath(),"ProxyDock-Forms-"+Guid.NewGuid().ToString("N"));
+            Directory.CreateDirectory(temp);
+            try
+            {
+                var store=new SettingsFile(Path.Combine(temp,"settings.json"));
+                var cfg=store.Read();
+                var view=new Dashboard(store,cfg,true);
+                var main=view.Window;
+                main.ShowActivated=false;
+                main.ShowInTaskbar=false;
+                main.Opacity=0;
+                main.Show();
+                try
+                {
+                    var snap=new Snapshot { SystemProxy=true,Time=DateTime.Today.AddHours(9) };
+                    var demo=Item(snap,"http://127.0.0.1:7890","Clash Verge","Clash 配置",true,false);
+                    demo.ConfiguredPort=true;
+                    var app=AppItem.Create("ChatGPT",@"C:\Demo\chatgpt-desktop.exe",true);
+                    var all=new List<AppItem> {app};
+                    view.Preview(snap, all);
+                    var steps=new Queue<Action<Window>>();
+                    Exception failure=null;
+                    var service=new DispatcherTimer { Interval=TimeSpan.FromMilliseconds(75) };
+                    DateTime timeout=DateTime.UtcNow.AddSeconds(12);
+                    service.Tick+=(sender,e)=>{
+                        var owned=main.OwnedWindows.Cast<Window>().FirstOrDefault(w=>w.IsVisible);
+                        if (owned==null) return;
+                        try
+                        {
+                            if (DateTime.UtcNow>timeout || steps.Count==0) throw new Exception("Unexpected form " + owned.Title);
+                            steps.Dequeue()(owned);
+                        }
+                        catch (Exception ex) { failure=ex; owned.Close(); }
+                    };
+                    service.Start();
+                    steps.Enqueue(w=>{
+                        var fields=Controls<TextBox>(w).ToArray();
+                        fields[0].Text="开发代理";
+                        fields[1].Text="http://bad:pass@localhost:8000";
+                        ButtonNamed(w,"保存入口");
+                        Assert(!File.Exists(store.FileName) && w.IsVisible,"拒绝带凭据地址且不落盘");
+                        fields[1].Text="socks5://127.0.0.1:1080";
+                        CaptureForm(w,"out/add.png");
+                        ButtonNamed(w,"保存入口");
+                    });
+                    Click((Button)main.FindName("AddProxy"));
+                    if (failure!=null) throw failure;
+                    var disk = new SettingsFile(store.FileName).Read();
+                    Assert(disk.Manual.Single().Url=="socks5://127.0.0.1:1080","新增代理后独立读回");
+                    Item(snap,disk.Manual.First().Url,"开发代理","手动",false,true);
+                    view.Preview(snap,all);
+                    steps.Enqueue(w=>{
+                        Assert(Controls<ListBox>(w).Single().Items.Count==1,"按入口选择应用");
+                        CaptureForm(w,"out/pick.png");
+                        ButtonNamed(w,"下一步");
+                    });
+                    steps.Enqueue(w=>{
+                        var choice=Controls<ComboBox>(w).Single();
+                        Assert((string)((ComboBoxItem)choice.SelectedItem).Tag==disk.Manual[0].Url,"选中固定地址带入分配窗口");
+                        CaptureForm(w,"out/assign.png");
+                        ButtonNamed(w,"保存分配");
+                    });
+                    Click((Button)main.FindName("AssignEntry"));
+                    if (failure!=null) throw failure;
+                    disk=new SettingsFile(store.FileName).Read();
+                    Assert(disk.Apps.Single().Route==disk.Manual.First().Url,"分配落盘与重新载入");
+                    var old=disk.Apps.Single().Id;
+                    view.Preview(snap,all);
+                    steps.Enqueue(w=>{
+                        var choice=Controls<ComboBox>(w).Single();
+                        choice.SelectedIndex=0;
+                        Controls<RadioButton>(w).Last().IsChecked=true;
+                        ButtonNamed(w,"保存分配");
+                    });
+                    Click(Controls<Button>((StackPanel)main.FindName("Apps")).First());
+                    if (failure!=null) throw failure;
+                    disk=new SettingsFile(store.FileName).Read();
+                    Assert(disk.Apps.Single().Route==Routes.Auto && !disk.Apps.Single().Chromium &&
+                        disk.Apps.Single().Id==old,"改回自动跟随且快捷方式编号不变");
+                    steps.Enqueue(w=>ButtonNamed(w,"知道了"));
+                    Click((Button)main.FindName("Help"));
+                    if (failure!=null) throw failure;
+                    Assert(steps.Count==0,"使用说明关闭");
+                    service.Stop();
+                }
+                finally { main.Close(); }
+            }
+            finally { Directory.Delete(temp,true); }
+        }
+
+        static void ReadLocal(bool check, bool forward)
+        {
+            var items = Catalog.Installed();
+            var state = Discovery.Find(new Settings());
+            Console.WriteLine("LOCAL  candidates={0}  apps={1}  system={2}  partial={3}  table_error={4}",
+                state.Entries.Count, items.Count,state.SystemProxy,state.Partial,state.PortsUnavailable);
+            Console.WriteLine("LOCAL  ChatGPT={0} running={1}  Edge={2}  PowerShell7={3}",
+                items.Any(i=>i.Name=="ChatGPT"),items.Any(i=>i.Name=="ChatGPT" && Catalog.Running(i).Any()),
+                items.Any(i=>i.Name=="Microsoft Edge"),items.Any(i=>i.Name=="PowerShell 7"));
+            foreach (var row in state.Entries)
+                Console.WriteLine("ENTRY  protocol={0} local={1} listening={2} knownCore={3} configured={4} from={5}",
+                    row.Endpoint.Scheme,row.Endpoint.Local,row.Listening,Discovery.Clash(row.Owner),
+                    row.ConfiguredPort,String.Join(",", row.Sources));
+            var selected = state.Recommended;
+            Console.WriteLine("LOCAL  recommended={0}  active={1}  sources={2}",
+                selected!=null,selected!=null && selected.Listening,selected==null ? 0 : selected.Sources.Count);
+            if (check && selected != null && selected.Endpoint.Local && Discovery.Clash(selected.Owner))
+            {
+                if (items.Any(i=>i.Name=="ChatGPT" && Catalog.Running(i).Any()))
+                {
+                    var configured = Launcher.Prepare(items.First(a=>a.Name=="ChatGPT"),selected.Endpoint);
+                    Assert(configured.Arguments.Contains("--proxy-server="+selected.Endpoint.Url),"识别 ChatGPT 并生成预期启动配置，未启动该应用");
+                }
+                var reply = Probe.Check(selected.Endpoint);
+                Console.WriteLine("LOOPBACK  " + reply.Message);
+                if (forward)
+                {
+                    foreach (string website in new[]{"github.com","chatgpt.com"})
+                    {
+                        var forwarded = ForwardCheck.Check(selected.Endpoint,website);
+                        Console.WriteLine("REQUEST " + website + "  " + forwarded.Message);
+                    }
+                }
+            }
+        }
+
+        [STAThread]
+        public static int Main(string[] args)
+        {
+            Console.OutputEncoding = new System.Text.UTF8Encoding(false);
+            try
+            {
+                if (args.Length > 0 && (args[0]=="--local" || args[0]=="--local-probe" || args[0]=="--check-sites"))
+                {
+                    ReadLocal(args[0]!="--local",args[0]=="--check-sites");
+                    return 0;
+                }
+                Demo();
+                if (args.Length==1 && args[0]=="--forms") Forms();
+                return 0;
+            }
+            catch (Exception ex) { Console.Error.WriteLine(ex); return 1; }
+        }
+    }
+}
