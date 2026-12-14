@@ -136,6 +136,9 @@ namespace ProxyDock
         {
             Check(CodexLink.Quick(new[]{"--codex"}) && !CodexLink.Quick(new[]{"--codex","extra"}) &&
                 !CodexLink.Quick(new[]{"--launch"}) && !CodexLink.Quick(new string[0]),"快捷启动参数固定，不接受目标或外部配置");
+            Check(CodexLink.ProxyOnly(new[]{"--chatgpt"}) && !CodexLink.ProxyOnly(null) &&
+                !CodexLink.ProxyOnly(new[]{"--chatgpt","--codex"}) && !CodexLink.ProxyOnly(new[]{"--codex"}) &&
+                !CodexLink.Quick(new[]{"--chatgpt"}),"普通代理快捷入口与需要授权的远程增强严格分离");
             var addr=Endpoint.Parse("http://127.0.0.1:7890");
             var other=Endpoint.Parse("http://127.0.0.1:7800");
             var rows=new[]{new PortRow {Remote=IPAddress.Loopback,RemotePort=7890,Pid=11},
@@ -146,6 +149,34 @@ namespace ProxyDock
                 new PortRow {Remote=IPAddress.Loopback,RemotePort=7800,Pid=12}};
             var state=CodexLink.Measure(rows,new[]{11},new[]{12},addr);
             Check(state.App==1 && state.Work==1 && state.Running && state.HasWorker,"区分客户端、后台、其他应用和等待建立的连接");
+            var outside=rows.Concat(new[]{
+                new PortRow {Remote=IPAddress.Parse("203.0.113.8"),RemotePort=443,Pid=11,Connecting=true},
+                new PortRow {Remote=IPAddress.Parse("2001:db8::1"),RemotePort=443,Pid=12},
+                new PortRow {Remote=IPAddress.Parse("::ffff:127.0.0.1"),RemotePort=443,Pid=12},
+                new PortRow {Remote=IPAddress.Parse("192.168.1.80"),RemotePort=443,Pid=20},
+                new PortRow {Remote=IPAddress.Parse("203.0.113.8"),RemotePort=443,Pid=11,Listen=true}});
+            var mixed=CodexLink.Measure(outside,new[]{11},new[]{12},addr);
+            Check(mixed.App==1 && mixed.Work==1 && mixed.OtherTls==1 && mixed.PendingTls==1,
+                "同时区分代理、其他 443 连接和握手等待，回环与无关进程不计入");
+            Check(CodexLink.Measure(outside,new[]{11},new[]{12},null).PendingTls==1,"Clash 未就绪也能发现其他连接尝试");
+            var scoped=rows.Concat(new[]{
+                new PortRow {Remote=IPAddress.Parse("198.19.235.4"),RemotePort=443,Pid=11},
+                new PortRow {Remote=IPAddress.Parse("198.19.235.8"),RemotePort=443,Pid=12,Connecting=true},
+                new PortRow {Remote=IPAddress.Parse("198.19.234.4"),RemotePort=443,Pid=11}});
+            var routed=CodexLink.Measure(scoped,new[]{11},new[]{12},addr,true);
+            Check(routed.Scoped==1 && routed.PendingScoped==1 && routed.OtherTls==1 && routed.PendingTls==0 &&
+                routed.App==1 && routed.Work==1,"域名网卡的连接与端口代理、其他地址分开计数");
+            Check(CodexLink.Measure(scoped,new[]{11},new[]{12},addr).Scoped==0,
+                "无专用网卡时不能把地址匹配算作域名代理");
+            var proxy=new Entry(addr){Owner="verge-mihomo",Listening=true,Pid=77};
+            var listener=new PortRow {Local=IPAddress.Loopback,LocalPort=7890,Pid=77,Listen=true};
+            Check(CodexLink.Ready(proxy,new[]{listener}) && !CodexLink.Ready(null,new[]{listener}) &&
+                !CodexLink.Ready(proxy,new PortRow[0]),"启动前必须核对实际回环监听");
+            listener.Pid++;
+            Check(!CodexLink.Ready(proxy,new[]{listener}),"同端口进程已变更不得启动");
+            listener.Pid--;
+            proxy.Owner="other";
+            Check(!CodexLink.Ready(proxy,new[]{listener}),"不信任同端口第三方应用");
             Check(CodexLink.Measure(rows,new int[0],new[]{12},other).Work==1 &&
                 CodexLink.Measure(rows,new[]{11},new int[0],null).Work==0,"找不到代理时不会显示已连接");
             Check(!CodexLink.CanStart(true,false,false) && !CodexLink.CanStart(false,true,false) &&
@@ -184,6 +215,16 @@ namespace ProxyDock
                   result.EnvironmentVariables["ALL_PROXY"] == chosen.Url &&
                   result.EnvironmentVariables["NO_PROXY"].Contains("127.0.0.1"), "只为子进程注入代理并保留回环例外");
             Check(Environment.GetEnvironmentVariable("HTTPS_PROXY") == old, "父进程环境不变");
+            var secure=CodexLink.Prepare(file,chosen);
+            Check(secure.Arguments.Contains("--proxy-server="+chosen.Url) && secure.Arguments.Contains("--disable-quic") &&
+                secure.Arguments.Contains("--force-webrtc-ip-handling-policy=disable_non_proxied_udp") &&
+                secure.EnvironmentVariables["NODE_USE_ENV_PROXY"]=="1" &&
+                secure.EnvironmentVariables["HTTPS_PROXY"]==chosen.Url && secure.EnvironmentVariables["ALL_PROXY"]==chosen.Url &&
+                secure.EnvironmentVariables["NO_PROXY"]=="localhost,127.0.0.1,::1,[::1],.localhost",
+                "ChatGPT 专用入口限制非代理 UDP，并为后台提供本机 HTTP 代理");
+            Check(!result.Arguments.Contains("disable-quic") && !result.Arguments.Contains("webrtc"),"不调整其他应用的网络参数");
+            Refuse(()=>CodexLink.Prepare(file,Endpoint.Parse("http://192.168.1.1:7890")),"不允许将专用启动入口指向远程代理");
+            Refuse(()=>CodexLink.Prepare(file,null),"缺少本机 Clash 时不降级为直连");
             var marker = Path.Combine(temp, "verified.txt");
             Check(Catalog.KnownChromium(@"C:\Apps\msedge.exe") && !Catalog.KnownChromium(@"C:\Apps\user.exe"), "常见应用的推荐传递方式");
             Check(Catalog.ProcessName(AppItem.Create("chat",@"C:\Apps\chatgpt-desktop.exe",true)) == "ChatGPT","商店别名映射到实际进程");

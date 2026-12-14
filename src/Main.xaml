@@ -254,20 +254,25 @@
           <TextBlock Text="Codex" FontSize="17" FontWeight="Bold" Margin="9,0,0,0" VerticalAlignment="Center"/>
         </StackPanel>
         <StackPanel Grid.Column="1" VerticalAlignment="Center" Margin="4,0,9,0">
-          <TextBlock Text="本机代理连接" Style="{StaticResource Muted}"/>
+          <TextBlock x:Name="WorkLabel" Text="本机代理连接" Style="{StaticResource Muted}"/>
           <TextBlock x:Name="WorkState" Text="等待读取" FontWeight="SemiBold" Margin="0,4,0,0" TextTrimming="CharacterEllipsis"/>
         </StackPanel>
         <StackPanel Grid.Column="2" VerticalAlignment="Center" Margin="4,0,9,0">
-          <TextBlock Text="远程增强" Style="{StaticResource Muted}"/>
+          <TextBlock x:Name="RouteLabel" Text="远程增强" Style="{StaticResource Muted}"/>
           <TextBlock x:Name="RouteState" Text="未开启" FontWeight="SemiBold" Margin="0,4,0,0" TextTrimming="CharacterEllipsis"/>
         </StackPanel>
         <StackPanel Grid.Column="3" VerticalAlignment="Center" Margin="4,0,8,0">
-          <TextBlock Text="最近远端握手" Style="{StaticResource Muted}"/>
+          <StackPanel Orientation="Horizontal">
+            <TextBlock Text="最近远端握手" Style="{StaticResource Muted}" VerticalAlignment="Center"/>
+            <Button x:Name="RecentRemote" Content="查记录" Style="{StaticResource Ghost}" Foreground="#087B70"
+                    FontSize="12" MinHeight="18" Padding="5,0" Margin="3,0,0,0"
+                    ToolTip="只查看近 15 分钟的本机 ChatGPT 远端连接标记，不联网、不启动增强。"/>
+          </StackPanel>
           <TextBlock x:Name="MacState" Text="本次未观测" FontWeight="SemiBold" Margin="0,4,0,0" TextTrimming="CharacterEllipsis"/>
         </StackPanel>
         <Button x:Name="CodexStart" Grid.Column="4" Style="{StaticResource Primary}" VerticalAlignment="Center"
-                Padding="16,0" MinHeight="36" Content="启动并连接"
-                ToolTip="启动或复用 ChatGPT，通过 Clash 检查远程连接。Windows 确认后才会调整临时路由。"/>
+                Padding="16,0" MinHeight="36" Content="代理启动"
+                ToolTip="先等待 Clash 就绪，再启动或复用 ChatGPT。不会请求管理员授权。需要临时路由时请点右上角「远程增强」。"/>
       </Grid>
     </Border>
     <Grid Grid.Row="3" Margin="28,0">
@@ -348,7 +353,7 @@
       </Border>
     </Grid>
     <DockPanel Grid.Row="4" Margin="32,0" VerticalAlignment="Center">
-      <TextBlock DockPanel.Dock="Right" Margin="14,0,0,0" FontSize="12" FontWeight="SemiBold" Foreground="#66798D" Text="ProxyDock   1.4.1"/>
+      <TextBlock DockPanel.Dock="Right" Margin="14,0,0,0" FontSize="12" FontWeight="SemiBold" Foreground="#66798D" Text="ProxyDock   1.5.2"/>
       <Ellipse x:Name="NoticeDot" Width="6" Height="6" Fill="#6F899A" VerticalAlignment="Center" Margin="0,0,9,0"/>
       <TextBlock x:Name="Notice" FontSize="12" Foreground="#526980" TextTrimming="CharacterEllipsis" Text="普通分配仅作用于应用启动。远程增强需要单独检查和确认。"/>
     </DockPanel>

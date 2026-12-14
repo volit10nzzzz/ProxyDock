@@ -153,6 +153,14 @@ namespace ProxyDock
             return view.Busy;
         }
 
+        internal static bool DomainAdapter()
+        {
+            return NetworkInterface.GetAllNetworkInterfaces().Any(a=>
+                a.Name.Equals("PD-ChatGPT",StringComparison.OrdinalIgnoreCase) &&
+                a.OperationalStatus==OperationalStatus.Up &&
+                a.GetIPProperties().UnicastAddresses.Any(ip=>ip.Address.ToString()=="198.19.235.1"));
+        }
+
         static HashSet<int> Clients()
         {
             int all;
@@ -190,7 +198,8 @@ namespace ProxyDock
             foreach(var adapter in NetworkInterface.GetAllNetworkInterfaces())
             {
                 bool same=String.Equals(adapter.Name,expectedDevice,StringComparison.OrdinalIgnoreCase);
-                if(!same && Regex.IsMatch(adapter.Name,RemotePlan.DevicePattern,RegexOptions.IgnoreCase))
+                if(!same && (Regex.IsMatch(adapter.Name,RemotePlan.DevicePattern,RegexOptions.IgnoreCase) ||
+                    adapter.Name.Equals("PD-ChatGPT",StringComparison.OrdinalIgnoreCase)))
                     view.OtherEnhancement=true;
                 var p=adapter.GetIPProperties();
                 var dns=p.DnsAddresses.Select(a=>a.ToString().Split('%')[0].ToLowerInvariant()).ToArray();

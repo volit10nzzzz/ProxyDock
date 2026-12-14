@@ -1,7 +1,8 @@
 ﻿[CmdletBinding()]
-param([switch]$SideBySide, [switch]$Codex)
+param([switch]$SideBySide, [switch]$Codex, [switch]$ChatGPT)
 $ErrorActionPreference = 'Stop'
 Set-StrictMode -Version Latest
+if ($Codex -and $ChatGPT) { throw '请选择日常代理启动或旧版临时增强其中一种入口。' }
 $binary = Join-Path $PSScriptRoot 'dist\ProxyDock.exe'
 if (!(Test-Path -LiteralPath $binary -PathType Leaf)) { throw '请先运行 build.ps1。' }
 $local = [Environment]::GetFolderPath('LocalApplicationData')
@@ -19,10 +20,11 @@ if ($SideBySide) {
 }
 $exe = Join-Path $target 'ProxyDock.exe'
 $link = Join-Path $desktop 'ProxyDock.lnk'
-$launchArgs = if ($Codex) { '--codex' } else { '' }
+$launchArgs = if ($ChatGPT) { '--chatgpt' } elseif ($Codex) { '--codex' } else { '' }
 $standard = '发现本机代理，按应用分配与启动'
 $fast = '启动或复用 ChatGPT，申请 Codex 远程增强。需 Windows 确认，避开对局。'
-$caption = if ($Codex) { $fast } else { $standard }
+$daily = '先准备 Clash，再启动或复用 ChatGPT。无需管理员确认，不改临时路由。'
+$caption = if ($ChatGPT) { $daily } elseif ($Codex) { $fast } else { $standard }
 foreach ($path in @($programs,$base,$target,$exe,$link)) {
     if ((Test-Path -LiteralPath $path) -and ((Get-Item -LiteralPath $path -Force).Attributes -band [IO.FileAttributes]::ReparsePoint)) {
         throw '目标位置是文件系统链接，已停止安装。'
@@ -35,6 +37,7 @@ $oldHash = $null
 if (Test-Path -LiteralPath $link) {
     $old = $shortcut.TargetPath
     $known = (!$shortcut.Arguments -and $shortcut.Description -ceq $standard) -or
+             ($shortcut.Arguments -ceq '--chatgpt' -and $shortcut.Description -ceq $daily) -or
              ($shortcut.Arguments -ceq '--codex' -and $shortcut.Description -ceq $fast)
     if ((!$SideBySide -and $old -ne $exe) -or !$old -or !$known -or
         $old -notmatch ('^' + [regex]::Escape($base) + '\\(?:v\d+\.\d+\.\d+\.\d+-[A-F0-9]{12}\\)?ProxyDock\.exe$') -or
@@ -78,5 +81,6 @@ $verify = $wsh.CreateShortcut($link)
 if (!(Test-Path -LiteralPath $link) -or $verify.TargetPath -ne $exe -or $verify.Arguments -cne $launchArgs -or
     $verify.Description -cne $caption) { throw '快捷方式校验失败。' }
 if($Codex){ Write-Output '桌面入口已选择启动或复用 ChatGPT，并申请远程增强。每次新开启换址仍需本人确认 Windows 提示。' }
+if($ChatGPT){ Write-Output '日常入口先等待 Clash，再启动或复用 ChatGPT。不会申请临时路由。' }
 Write-Output ('已为当前用户安装 ProxyDock ' + $dev.VersionInfo.FileVersion + '，并核对桌面快捷方式。')
 if ($upgrade) { Write-Output '已保留旧程序和原快捷方式备份。现有应用分配和已打开的窗口保持不变。' }

@@ -16,11 +16,15 @@ namespace ProxyDock
     // 或另一台设备的初始化，当成本机 Codex 完成了一项工作。
     internal sealed class CodexLink
     {
-        internal int App,Work;
+        internal int App,Work,OtherTls,PendingTls,Scoped,PendingScoped;
         internal bool Running,HasWorker;
         internal static bool Quick(string[] args)
         {
             return args!=null && args.Length==1 && args[0]=="--codex";
+        }
+        internal static bool ProxyOnly(string[] args)
+        {
+            return args!=null && args.Length==1 && args[0]=="--chatgpt";
         }
         internal static bool CanStart(bool busy,bool active,bool pending)
         {
@@ -78,24 +82,42 @@ namespace ProxyDock
             return result;
         }
 
-        internal static CodexLink Measure(IEnumerable<PortRow> rows,IEnumerable<int> app,IEnumerable<int> worker,Endpoint ep)
+        internal static CodexLink Measure(IEnumerable<PortRow> rows,IEnumerable<int> app,IEnumerable<int> worker,Endpoint ep,
+            bool domainAdapter=false)
         {
             var sample=new CodexLink { Running=app.Any(),HasWorker=worker.Any() };
-            if(ep==null || !ep.Local)return sample;
             foreach(var row in rows)
             {
-                if(row.Listen || row.Connecting || !row.Targets(ep))continue;
-                if(app.Contains(row.Pid))sample.App++;
-                if(worker.Contains(row.Pid))sample.Work++;
+                if(row.Listen || row.Remote==null)continue;
+                bool desktop=app.Contains(row.Pid),server=worker.Contains(row.Pid);
+                if(!desktop && !server)continue;
+                if(ep!=null && ep.Local && row.Targets(ep))
+                {
+                    if(row.Connecting)continue;
+                    if(desktop)sample.App++;
+                    if(server)sample.Work++;
+                    continue;
+                }
+                // 非回环连接也可能已被虚拟网卡接管。只报告观测值，不推断出口或远端身份。
+                var ip=row.Remote.IsIPv4MappedToIPv6?row.Remote.MapToIPv4():row.Remote;
+                if(row.RemotePort!=443 || IPAddress.IsLoopback(ip))continue;
+                if(domainAdapter && ip.ToString().StartsWith("198.19.235.",StringComparison.Ordinal))
+                {
+                    if(row.Connecting)sample.PendingScoped++;
+                    else sample.Scoped++;
+                    continue;
+                }
+                if(row.Connecting)sample.PendingTls++;
+                else sample.OtherTls++;
             }
             return sample;
         }
 
-        internal static CodexLink Read(Snapshot s)
+        internal static CodexLink Read(Snapshot s,IEnumerable<PortRow> observed)
         {
             int ignored;
-            return Measure(s.Rows,Processes(false,out ignored),Processes(true,out ignored),
-                s.Recommended==null?null:s.Recommended.Endpoint);
+            return Measure(observed,Processes(false,out ignored),Processes(true,out ignored),
+                s.Recommended==null?null:s.Recommended.Endpoint,s.DomainAdapter);
         }
 
         // 只接受此用户注册的精确包名和安装路径。先查询指针数与字符数，
@@ -180,29 +202,89 @@ namespace ProxyDock
                     "请以普通用户打开 ProxyDock，仅在换址时确认单独的 Windows 提示。");
         }
 
+        internal static ProcessStartInfo Prepare(string file,Endpoint endpoint)
+        {
+            if(endpoint==null || endpoint.Host!="127.0.0.1" || endpoint.Scheme!="http")
+                throw new InvalidOperationException("请先核对 Clash Verge 的本机 HTTP 混合端口。");
+            var request=Launcher.Prepare(AppItem.Create("ChatGPT",file,true),endpoint);
+            // 仅在专用启动入口限制 Chromium 的直连 UDP。其他应用和系统网络不变。
+            request.Arguments+=" --disable-quic --force-webrtc-ip-handling-policy=disable_non_proxied_udp";
+            return request;
+        }
+
         static void Start(string file,Endpoint endpoint)
         {
-            var request=Launcher.Prepare(AppItem.Create("ChatGPT",file,true),endpoint);
+            var request=Prepare(file,endpoint);
             using(var process=Process.Start(request))
                 RemoteFault.Require(process!=null,"没有收到桌面应用的启动回执。");
         }
 
-        internal static bool Ensure(CancellationToken token)
+        internal static bool Ready(Entry entry,IEnumerable<PortRow> rows)
+        {
+            return entry!=null && entry.Endpoint.Host=="127.0.0.1" && entry.Endpoint.Scheme=="http" &&
+                entry.Owner=="verge-mihomo" && entry.Listening && entry.Pid>0 &&
+                rows.Any(r=>r.Pid==entry.Pid && r.Listen && r.LocalPort==entry.Endpoint.Port &&
+                    IPAddress.Loopback.Equals(r.Local));
+        }
+
+        static bool RunningClash(string name)
+        {
+            var list=Process.GetProcessesByName(name);
+            try { return list.Length>0; }
+            finally { foreach(var p in list)p.Dispose(); }
+        }
+
+        internal static ProcessStartInfo ClashStart()
+        {
+            RemoteFault.Require(!String.IsNullOrEmpty(Programs),"请先手动打开 Clash Verge。");
+            string folder=Path.Combine(Programs,"Clash Verge");
+            string file=Path.Combine(folder,"clash-verge.exe");
+            RemoteFault.Require(AppItem.SafePath(file) && File.Exists(file) &&
+                (File.GetAttributes(folder)&FileAttributes.ReparsePoint)==0 &&
+                (File.GetAttributes(file)&FileAttributes.ReparsePoint)==0 &&
+                FileVersionInfo.GetVersionInfo(file).ProductName=="Clash Verge",
+                "未找到标准位置的 Clash Verge，请手动打开后重试。");
+            return new ProcessStartInfo { FileName=file,WorkingDirectory=folder,UseShellExecute=false,
+                WindowStyle=ProcessWindowStyle.Hidden };
+        }
+
+        static Entry WaitForClash(CancellationToken token,bool allowStart)
+        {
+            var snap=Discovery.Find(new Settings());
+            if(Ready(snap.Recommended,snap.Rows))return snap.Recommended;
+            RemoteFault.Require(allowStart,"请先打开 Clash Verge 并核对本机代理。");
+            if(!RunningClash("clash-verge") && !RunningClash("verge-mihomo"))
+            {
+                var request=ClashStart();
+                token.ThrowIfCancellationRequested();
+                RequireIdle();
+                using(var process=Process.Start(request))
+                    RemoteFault.Require(process!=null,"未能打开 Clash Verge，请手动打开后重试。");
+            }
+            var watch=Stopwatch.StartNew();
+            while(watch.ElapsedMilliseconds<25000)
+            {
+                if(token.WaitHandle.WaitOne(750))token.ThrowIfCancellationRequested();
+                RequireIdle();
+                snap=Discovery.Find(new Settings());
+                if(Ready(snap.Recommended,snap.Rows))return snap.Recommended;
+            }
+            throw new RemoteFault("Clash 未就绪，已停止本次启动。请检查本机混合端口。");
+        }
+
+        internal static bool Ensure(CancellationToken token,bool allowStart)
         {
             RequireIdle();
             token.ThrowIfCancellationRequested();
-            if(IsActive())return false;
-            var app=Installed();
-            RemoteFault.Require(app!=null,"未找到唯一的商店版 ChatGPT，请先手动打开应用。");
-            var first=Discovery.Find(new Settings()).Recommended;
-            RemoteFault.Require(first!=null && first.Endpoint.Host=="127.0.0.1" && first.Owner=="verge-mihomo" &&
-                first.Listening && first.Pid>0,"请先打开 Clash Verge 并核对本机代理。");
+            bool active=IsActive();
+            var app=active?null:Installed();
+            RemoteFault.Require(active || app!=null,"未找到唯一的商店版 ChatGPT，请先手动打开应用。");
+            var first=WaitForClash(token,allowStart);
+            if(active)return false;
             var alias=Alias(app);
             var now=Discovery.Find(new Settings());
             var ep=now.Recommended;
-            RemoteFault.Require(ep!=null && ep.Pid==first.Pid && ep.Owner==first.Owner &&
-                ep.Endpoint.Url==first.Endpoint.Url && now.Rows.Any(r=>r.Pid==ep.Pid && r.Listen &&
-                    r.LocalPort==ep.Endpoint.Port && r.Local.Equals(IPAddress.Loopback)),
+            RemoteFault.Require(Ready(ep,now.Rows) && ep.Pid==first.Pid && ep.Endpoint.Url==first.Endpoint.Url,
                 "Clash 入口在检查期间变动，已暂停启动。");
             RequireIdle();
             token.ThrowIfCancellationRequested();

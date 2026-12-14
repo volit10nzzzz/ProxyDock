@@ -38,18 +38,46 @@ namespace ProxyDock
             label.ToolTip=text;
             label.Foreground=Ink(text.Contains("初始化成功")?"087B70":"425970");
         }
+        // 历史查询只在用户点按时运行一次，不参与增强、授权或本轮成功判定。
+        async void ReadRecentRemote()
+        {
+            var button=Get<Button>("RecentRemote");
+            if(!button.IsEnabled || closed)return;
+            if(inSession || connecting!=null || pendingPlan!=null)
+            {
+                Status("请在连接面板查看本次状态，历史记录不会替代本次握手。",false);
+                return;
+            }
+            button.IsEnabled=false;
+            try
+            {
+                var recent=new RemoteHealth(DateTime.UtcNow.AddMinutes(-15));
+                string result=sample?recent.Result:await Task.Run(()=>recent.Poll());
+                if(closed || inSession || connecting!=null || pendingPlan!=null)return;
+                bool missing=result.StartsWith("等待");
+                string text=missing?"近 15 分钟未见远端握手记录。":"近 15 分钟 · "+result;
+                Status(text+"  仅读取本机记录，未发起连接。",result.Contains("超时") || result.Contains("失败"));
+            }
+            finally { button.IsEnabled=true; }
+        }
         void ShowWorkLink(Snapshot s)
         {
             var label=Get<TextBlock>("WorkState");
             var live=s.Codex;
+            var title=Get<TextBlock>("WorkLabel");
+            bool extra=!s.PortsUnavailable && live!=null && (live.OtherTls>0 || live.PendingTls>0);
+            title.Text=extra?"代理连接 · 另有外连":"本机代理连接";
+            title.Foreground=Ink(extra?"A44219":"66798D");
             label.Text=s.PortsUnavailable?"无法读取连接":s.Recommended==null?"未找到 Clash":
                 live==null?"未观测":!live.Running && !live.HasWorker?"未运行":
                 (live.Running?"桌面 "+live.App:"桌面未运行")+"   ·   后台 "+live.Work;
             label.Foreground=Ink(live!=null && live.Work>0?"087B70":"425970");
-            label.ToolTip=label.Text+"。仅统计桌面及随附后台进程连向推荐入口的 TCP 连接。空闲时可能为零，须用实际任务确认。";
+            title.ToolTip=label.ToolTip=label.Text+"。仅统计桌面及随附后台进程连向推荐入口的 TCP 连接。"+
+                (extra?String.Format("另有非回环 443 连接，已建立 {0}，尝试中 {1}。仅凭端口不能确认其是否由虚拟网卡代理。",
+                    live.OtherTls,live.PendingTls):"空闲时可能为零，须用实际任务确认。");
         }
 
-        internal async void OpenQuick()
+        internal async void OpenQuick(bool proxyOnly)
         {
             if(sample || closed || connecting!=null)return;
             if(!CodexLink.CanStart(false,inSession,pendingPlan!=null) || !ReleaseFinishedPanel())
@@ -68,11 +96,22 @@ namespace ProxyDock
             var button=Get<Button>("CodexStart");
             button.IsEnabled=false;
             Get<Button>("Enhance").IsEnabled=false;
-            RouteStatus("核对启动条件");
+            RouteStatus(proxyOnly?"等待 Clash":"核对启动条件");
             try
             {
-                bool launched=await Task.Run(()=>CodexLink.Ensure(stop.Token));
+                bool launched=await Task.Run(()=>CodexLink.Ensure(stop.Token,proxyOnly));
                 if(closed || stop.IsCancellationRequested)return;
+                bool scoped=await Task.Run(()=>WindowsNetwork.DomainAdapter());
+                if(closed || stop.IsCancellationRequested)return;
+                if(proxyOnly || scoped)
+                {
+                    RouteStatus(scoped?"已发现网卡":"未开启");
+                    Status(scoped?"已发现 Clash 域名专用网卡。请直接在 ChatGPT 里选择远端设备，无需开启临时路由。":
+                        launched?"已为 ChatGPT 指定本机 Clash。连接数仅反映当前流量，不代表所有连接均已代理。":
+                        "Clash 已就绪。ChatGPT 沿用原启动设置。完全退出后再点「代理启动」，新参数才会生效。",!launched && !scoped);
+                    Scan(false);
+                    return;
+                }
                 Status(launched?"已启动 ChatGPT。正在核对远程增强。":"已复用 ChatGPT，保留现有任务与原启动参数。",false);
                 Scan(false);
                 CodexLink.RequireIdle();
@@ -99,6 +138,11 @@ namespace ProxyDock
         Window remote;
         internal void OpenRemote()
         {
+            if(remote==null && pendingPlan==null && !inSession && snapshot!=null && snapshot.DomainAdapter)
+            {
+                Status("已发现 Clash 域名专用网卡。请在 ChatGPT 中选择远端，再用「查记录」核对握手。",false);
+                return;
+            }
             if(remote==null)RemotePanel();
             if(!remote.IsVisible)remote.Show();
             remote.Activate();
@@ -553,8 +597,8 @@ namespace ProxyDock
                 {
                     active=null;
                     inSession=continuousReady=false;
-                    quickButton.Content="启动并连接";
-                    quickButton.ToolTip="启动或复用 ChatGPT，经 Windows 确认后开启持续增强";
+                    quickButton.Content="代理启动";
+                    quickButton.ToolTip="先等待 Clash 就绪，再启动或复用 ChatGPT。临时路由请点「远程增强」。";
                     window.Title="ProxyDock";
                     panel.Title="Codex 远程增强   ·   ProxyDock";
                     LastRemote("观测已结束");

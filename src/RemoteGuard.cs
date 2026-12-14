@@ -26,6 +26,8 @@ namespace ProxyDock
         public bool ProtectedActivity() { return WindowsNetwork.ProtectedActivity(); }
         public RemotePreview Check(int duration,string device)
         {
+            RemoteFault.Require(!WindowsNetwork.DomainAdapter(),
+                "已发现 Clash 域名专用网卡，无需再开临时路由。请直接在 ChatGPT 里选择远端设备。");
             var next=VergeClient.Discover();
             var config=next.Read(true);
             var addresses=Resolve();

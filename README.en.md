@@ -8,7 +8,7 @@
 
 ProxyDock finds existing proxies on your PC. You can launch a browser through Clash, use a fixed proxy for a development tool, and still open a game through its usual launcher. Ordinary app assignments pass settings to the new process. They leave the Windows proxy, routes and DNS settings alone.
 
-If ChatGPT can send messages but gets stuck connecting to a Mac, see [optional remote mode](#optional-remote-mode-for-chatgpt-and-codex). It temporarily changes routes to selected IP addresses and requires a specific Clash Verge setup.
+For ChatGPT, try **代理启动** first. It waits for Clash and needs no administrator approval. If a Mac connection stalls, use **查记录** to check the last 15 minutes of local handshake events. See [ChatGPT and Codex options](#optional-remote-mode-for-chatgpt-and-codex) for separate domain routing and temporary routes.
 
 ## Run the download
 
@@ -53,15 +53,19 @@ Use browser arguments plus environment variables for compatible Chromium apps, o
 
 ## Optional remote mode for ChatGPT and Codex
 
-**Check compatibility first.** The 1.4.1 quick launcher targets the Microsoft Store version of ChatGPT. Remote mode requires 64-bit Windows, the running Clash Verge service, mihomo **v1.19.33** in rule mode, a matching loopback mixed port and a compatible, initially disabled virtual adapter (TUN). LAN access and traffic sniffing must be off. See the [full requirements in Chinese](docs/remote.md#支持条件与恢复).
+**Daily use.** Outside a match, choose **代理启动**. ProxyDock can start Clash Verge from its standard installation folder. It waits for the local proxy before starting the Microsoft Store version of ChatGPT. A running instance retains its startup arguments and tasks. Select your paired Mac in ChatGPT under **Control other devices**.
+
+**Optional domain routing.** The [Windows and Clash setup guide](docs/chatgpt.md) covers the original ChatGPT shortcut and other apps that use Windows DNS for the selected domains. Setup requires administrator approval and also affects browsers. These domains may be unreachable while Clash is off. Skip temporary routes when this setup is active. Remove the Windows policy before uninstalling its Clash extension.
+
+**Temporary remote mode** requires 64-bit Windows, the running Clash Verge service, mihomo **v1.19.33** in rule mode, a matching loopback mixed port and a compatible, initially disabled virtual adapter (TUN). LAN access and traffic sniffing must be off. See the [full requirements in Chinese](docs/remote.md#支持条件与恢复).
 
 **Start and stop outside a game.** Automatic mode adds temporary routes for verified `chatgpt.com` IPs. Other apps using the same IPs can be affected. Setup and recovery may flush the DNS cache. ProxyDock leaves DNS servers, the hosts file and node selection unchanged. It can detect some games and full-screen apps, skip startup or pause new routes. Detection has limits.
 
 1. Keep the authorized Mac awake with ChatGPT running. On Windows, select the Clash node and start your game accelerator if needed.
-2. Click **启动并连接**. An existing ChatGPT instance keeps its current arguments and tasks. Each new automatic session asks for Windows administrator approval. Verify the program and path. For a preview, choose **远程增强 → 按需持续 → 只读检查**. This resolves the domain and checks certificates through the proxy.
+2. Click **代理启动**, then choose **远程增强 → 按需持续 → 只读检查** for a temporary route. This resolves the domain and checks certificates through the proxy. Each new automatic route session asks for Windows administrator approval. Verify the program and path.
 3. Once the local route is ready, select the Mac in ChatGPT and open a conversation in its project. Ask it to run `uname -s`. Look for a fresh `Darwin` response and verify the project before working. Existing messages can be cached.
 
-**One field observation.** With UU acceleration active outside a match, two new read-only requests returned from a Mac. No reconnect was observed over roughly 20 minutes after initialization. Separate sampling found gaps of up to about 103 seconds before routes covered all resolved addresses. The existing connection survived. New connections may have to wait. This run did not test active gameplay, forced reconnects or overnight use. [Details in Chinese](docs/verification.md#一次远程连接实测).
+**Temporary mode in 1.4.1.** With UU acceleration active outside a match, two new read-only requests returned from a Mac. No reconnect was observed over roughly 20 minutes after initialization. Separate sampling found gaps of up to about 103 seconds before routes covered all resolved addresses. The existing connection survived. New connections may have to wait. This run did not test active gameplay, forced reconnects or overnight use. [Details in Chinese](docs/verification.md#一次远程连接实测).
 
 ### Stop and recover
 
@@ -71,11 +75,12 @@ Use browser arguments plus environment variables for compatible Chromium apps, o
 
 ## Optional desktop shortcut
 
-Open PowerShell in the extracted ZIP folder or the built source tree, next to `install.ps1`. Run **one** command. Rerun the other command to switch the shortcut behavior.
+Open PowerShell in the extracted ZIP folder or the built source tree, next to `install.ps1`. Run **one** command. To change the shortcut later, rerun the installer with your preferred option.
 
 | Double-click behavior | PowerShell |
 | --- | --- |
 | Open the manager only | `.\install.ps1 -SideBySide` |
+| Wait for Clash and launch or reuse ChatGPT without requesting temporary routes | `.\install.ps1 -SideBySide -ChatGPT` |
 | Start or reuse ChatGPT and request continuous mode after checks | `.\install.ps1 -SideBySide -Codex` |
 
 Installation is per user under `%LOCALAPPDATA%\Programs\ProxyDock`, with no automatic startup. Stop remote mode and verify recovery before upgrading or uninstalling. Side-by-side installation preserves older builds. Recreate per-app shortcuts with the new executable before deleting the old one. To uninstall, exit ProxyDock, remove its shortcuts and installation directory, and optionally remove the settings directory.

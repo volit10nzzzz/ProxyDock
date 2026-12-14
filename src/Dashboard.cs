@@ -26,7 +26,7 @@ namespace ProxyDock
         List<AppItem> installed = new List<AppItem>();
         Snapshot snapshot;
         string selectedUrl;
-        bool onlySaved, busy, scanning, repeat, probing, closed;
+        bool onlySaved, busy, scanning, repeat, probing, closed,showedDomain;
         int revision;
         readonly bool sample;
         readonly DispatcherTimer timer = new DispatcherTimer { Interval = TimeSpan.FromSeconds(8) };
@@ -53,7 +53,8 @@ namespace ProxyDock
             Bind("AssignEntry",()=> { var current = CurrentEntry(); if (current!=null) PickApplication(current); });
             Bind("Help",ShowHelp);
             Bind("Enhance",OpenRemote);
-            Bind("CodexStart",OpenQuick);
+            Bind("CodexStart",()=>OpenQuick(true));
+            Bind("RecentRemote",ReadRecentRemote);
             // 矮屏留出完整的第一行入口和应用。只收起辅助提示，不收起状态和停止入口。
             Get<Grid>("Surface").SizeChanged+=(s,e)=>{
                 bool small=e.NewSize.Height<705;
@@ -165,7 +166,7 @@ namespace ProxyDock
                     repeat = false;
                     int starting = revision;
                     var input = settings;
-                    var result = await Task.Run(()=> Discovery.Find(input));
+                    var result = await Task.Run(()=> Discovery.ForDashboard(input));
                     if (closed) return;
                     if (manual)
                     {
@@ -198,6 +199,24 @@ namespace ProxyDock
             var best = snapshot.Recommended;
             ShowWorkLink(value);
             bool ready = best != null;
+            var routeLabel=Get<TextBlock>("RouteLabel");
+            routeLabel.Text=value.GameRunning?"远程增强 · 游戏保护":
+                !ready && !value.PortsUnavailable && !inSession && pendingPlan==null?"远程增强 · 等待 Clash":"远程增强";
+            routeLabel.ToolTip=value.GameRunning?"游戏运行中，不会新开启增强。完全退出游戏后再点「代理启动」。":
+                !ready?"点「代理启动」会先检查标准安装位置的 Clash Verge。":null;
+            if(!inSession && pendingPlan==null && connecting==null && remote==null)
+            {
+                if(value.DomainAdapter)
+                {
+                    routeLabel.Text=value.GameRunning?"域名代理 · 游戏保护":"域名代理";
+                    var counts=value.Codex;
+                    RouteStatus(counts==null?"已发现网卡":String.Format("连接 {0} · 等待 {1}",counts.Scoped,counts.PendingScoped));
+                    routeLabel.ToolTip=Get<TextBlock>("RouteState").ToolTip=
+                        "已发现 Clash 入口和专用网卡。只统计桌面和后台到专用地址的 443 连接，未据此推断远端在线。";
+                }
+                else if(showedDomain)RouteStatus("未开启");
+                showedDomain=value.DomainAdapter;
+            }
             Get<TextBlock>("BestName").Text = ready ? String.IsNullOrEmpty(best.Label) ? "Clash" : best.Name : "等待 Clash 启动";
             Get<TextBlock>("BestAddress").Text = ready ? best.Endpoint.Url : "";
             Get<TextBlock>("BestState").Text = ready ? "正在监听" : "暂无自动推荐";
@@ -215,8 +234,10 @@ namespace ProxyDock
                 if (snapshot.Pac) line = "检测到 Windows 自动配置脚本。ProxyDock 不执行脚本，也不展开其代理列表。";
                 if (snapshot.Skipped) line = "已略过无法识别或可能包含凭据的地址。只接受不带账号和密码的代理入口。";
                 if (snapshot.Partial) line = "部分来源无法读取，当前显示已发现的代理。也可以手动添加。";
+                if (snapshot.GameRunning) line = "游戏运行中，暂不开启新的远程增强。完全退出游戏后再点「代理启动」，UU 可以保持运行。";
+                if (snapshot.SteamViaClash) line = "Steam 已连到 Clash。即使 UU 已加速，退出或重启 Clash 也可能让 Steam 掉线。";
                 if (snapshot.PortsUnavailable) line = "无法读取系统监听表，已暂停本机代理启动。";
-                Status(line, snapshot.Partial || snapshot.PortsUnavailable || snapshot.Skipped);
+                Status(line, snapshot.Partial || snapshot.PortsUnavailable || snapshot.Skipped || snapshot.SteamViaClash);
                 noticeUntil = DateTime.MinValue;
             }
             if (CurrentEntry() == null)

@@ -395,6 +395,59 @@ namespace ProxyDock
             Check(!health.Result.Contains("初始化成功") && health.Result.Contains("失败"),"后来的超时覆盖此前成功");
             health.Accept(t+"18.000Z"+ok.Replace("privatehost","another"),now);
             Check(health.Result.Contains("多个") && !health.Result.Contains("初始化成功"),"多个主机不混合成一次成功");
+            // 桌面与管理器各写一份日志，清理失败连接的记录可能先读到。
+            var trace=new[]{
+                t+"10.000Z"+host+"next=connecting",
+                t+"22.226Z app_server_connection.transport_connect_failed errorMessage=\"Opening handshake has timed out\""+host+"transport=websocket",
+                t+"22.226Z"+fail+" previous=connecting",
+                t+"22.227Z"+host+"nextError={\"code\":\"connection-failed\",\"message\":\"Opening handshake has timed out\"} nextState=error previousState=connecting",
+                t+"22.228Z"+host+"next=disconnected previous=error",
+                t+"22.237Z"+host+"nextState=disconnected previousState=error"
+            };
+            // Windows may cache the directory timestamp until an active log handle is closed.
+            var folder=Directory.CreateDirectory(Path.Combine(Path.GetTempPath(),"ProxyDock-history-"+Guid.NewGuid().ToString("N")));
+            var log=Path.Combine(folder.FullName,"client.log");
+            try
+            {
+                var poll=new RemoteHealth(now.AddSeconds(-22));
+                File.WriteAllText(log,t+"01.000Z"+ok+"\n"+String.Join("\n",trace)+"\n",new UTF8Encoding(false));
+                File.SetLastWriteTimeUtc(log,now.AddHours(-2));
+                poll.PollFolder(folder,now);
+                Check(poll.Result.Contains("握手超时"),"目录时间过期时仍按真实事件时间判断新握手");
+                File.AppendAllText(log,t+"27.000Z"+ok+"\n",new UTF8Encoding(false));
+                File.SetLastWriteTimeUtc(log,now.AddHours(-2));
+                poll.PollFolder(folder,now);
+                Check(poll.Result.Contains("初始化成功"),"文件时间未变化也能看到后续追加的成功记录");
+                var later=new RemoteHealth(now.AddMinutes(1));
+                later.PollFolder(folder,now.AddMinutes(2));
+                Check(!later.Result.Contains("成功") && !later.Result.Contains("超时"),"检查日志尾部不复用上次会话");
+            }
+            finally { File.Delete(log);folder.Delete(); }
+            foreach(var events in new[]{trace,trace.Reverse().ToArray(),new[]{trace[1],trace[2],trace[4]},new[]{trace[3],trace[5]}})
+            {
+                var attempt=new RemoteHealth(now.AddSeconds(-22));
+                foreach(var line in events)attempt.Accept(line,now);
+                Check(attempt.Result.Contains("握手超时") && !attempt.Result.Contains("privatehost") &&
+                    !attempt.Result.Contains("Opening"),"保留本轮握手超时，清理连接和日志乱序不掩盖原因，也不回显原文");
+                attempt.Accept(t+"22.400Z"+host+"next=connecting",now);
+                Check(attempt.Result.Contains("正在连接"),"新的连接取代上次握手失败");
+                attempt.Accept(t+"22.500Z"+fail,now);
+                Check(attempt.Result.Contains("失败") && !attempt.Result.Contains("超时"),"下一轮普通错误不复用上次的超时原因");
+                attempt.Accept(t+"23.000Z"+ok,now);
+                attempt.Accept(t+"24.000Z"+host+"next=disconnected previous=connected",now);
+                Check(attempt.Result.Contains("断开") && !attempt.Result.Contains("超时"),"成功之后的正常断开独立报告");
+            }
+            var tcpTimeout=new RemoteHealth(now.AddSeconds(-22));
+            tcpTimeout.Accept(t+"25.000Z app_server_connection.transport_connect_failed errorCode=ETIMEDOUT"+host+"transport=websocket",now);
+            tcpTimeout.Accept(t+"25.001Z"+fail,now);
+            tcpTimeout.Accept(t+"25.005Z"+host+"nextState=disconnected previousState=error",now);
+            Check(tcpTimeout.Result.Contains("连接超时") && !tcpTimeout.Result.Contains("握手超时"),"建立连接超时和远端握手超时分别报告");
+            var ignored=new RemoteHealth(now.AddSeconds(-22));
+            ignored.Accept(t+"25.000Z app_server_connection.transport_connect_failed errorCode=ETIMEDOUT hostId=local transport=websocket",now);
+            ignored.Accept(t+"25.001Z"+host+"previousError={\"message\":\"Opening handshake has timed out\"} nextState=connecting",now);
+            ignored.Accept(t+"25.050Z"+fail,now);
+            ignored.Accept(t+"25.051Z"+host+"next=disconnected previous=error",now);
+            Check(ignored.Result.Contains("失败") && !ignored.Result.Contains("超时"),"忽略本机超时和重试记录中的历史错误");
             var view=Before();
             WindowsNetwork.Connections(view,new[]{
                 new PortRow { Pid=11,Remote=IPAddress.Parse("1.1.1.1"),RemotePort=443,Connecting=true },

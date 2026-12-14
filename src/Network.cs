@@ -114,6 +114,16 @@ namespace ProxyDock
         public List<Entry> Entries = new List<Entry>();
         public List<PortRow> Rows = new List<PortRow>();
         public bool SystemProxy, Pac, Skipped, Partial, PortsUnavailable;
+        internal bool GameRunning,SteamViaClash,DomainAdapter;
+        // 仅给首页提供提示。只统计到本机推荐入口的已建立连接，不据此判断 UDP 加速或授予启动权限。
+        internal void ObserveGame(Func<string,bool> running,Func<int,string> owner)
+        {
+            GameRunning=WindowsNetwork.KnownGame(running);
+            var entry=Recommended;
+            SteamViaClash=!PortsUnavailable && entry!=null && entry.Endpoint.Local &&
+                Rows.Where(r=>!r.Connecting && r.Targets(entry.Endpoint)).Select(r=>r.Pid).Distinct()
+                    .Any(pid=>String.Equals(owner(pid),"steam",StringComparison.OrdinalIgnoreCase));
+        }
         public DateTime Time;
         public Entry Recommended { get { return Discovery.Recommend(Entries); } }
         public Entry Resolve(string route)
@@ -324,6 +334,13 @@ namespace ProxyDock
             catch (Exception) { s.Partial = true; }
         }
 
+        internal static Snapshot ForDashboard(Settings settings)
+        {
+            var result=Find(settings);
+            Attempt(result,()=>result.ObserveGame(WindowsNetwork.HasProcess,Ports.Owner));
+            return result;
+        }
+
         public static Snapshot Find(Settings settings)
         {
             var s = new Snapshot();
@@ -349,7 +366,12 @@ namespace ProxyDock
                 if (ep != null && !s.Entries.Any(e => e.Endpoint.Url == ep.Url))
                     Merge(s.Entries, ep, "已分配", null, false);
             }
-            try { s.Rows = Ports.Read(); }
+            List<PortRow> observed=null;
+            try
+            {
+                observed=Ports.Read(true);
+                s.Rows=observed.Where(r=>!r.Connecting).ToList();
+            }
             catch { s.PortsUnavailable = true; }
             foreach (var entry in s.Entries)
             {
@@ -364,7 +386,8 @@ namespace ProxyDock
                 .ThenBy(e => e.Name).ThenBy(e => e.Endpoint.Port).ToList();
             s.Time = DateTime.Now;
             // 观测失败不改变代理选择或程序启动权限。
-            if(!s.PortsUnavailable)Attempt(s,()=>s.Codex=CodexLink.Read(s));
+            if(best!=null && best.Owner=="verge-mihomo")Attempt(s,()=>s.DomainAdapter=WindowsNetwork.DomainAdapter());
+            if(!s.PortsUnavailable)Attempt(s,()=>s.Codex=CodexLink.Read(s,observed));
             return s;
         }
     }

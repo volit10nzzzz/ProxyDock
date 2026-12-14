@@ -262,6 +262,30 @@ namespace ProxyDock
             Assert(((TextBlock)w.FindName("MacState")).Text.Contains("未观测") &&
                 !((TextBlock)w.FindName("RouteState")).Text.Contains("运行"),
                 "首次打开无访问、无远端成功推断");
+            Assert((string)((Button)w.FindName("CodexStart")).Content=="代理启动","日常入口与需要单独确认的增强分开");
+            s.Codex.PendingTls=1;
+            view.Preview(s,installed);
+            Assert(((TextBlock)w.FindName("WorkLabel")).Text.Contains("另有外连") &&
+                ((string)((TextBlock)w.FindName("WorkState")).ToolTip).Contains("尝试中 1"),
+                "有代理连接的同时提示其他非回环连接");
+            s.Codex.PendingTls=0;
+            s.Codex.Scoped=2;
+            s.DomainAdapter=true;
+            view.Preview(s,installed);
+            Assert(((TextBlock)w.FindName("RouteLabel")).Text.Contains("域名代理") &&
+                ((TextBlock)w.FindName("RouteState")).Text.Contains("2") &&
+                !((TextBlock)w.FindName("WorkLabel")).Text.Contains("另有外连"),
+                "域名网卡只显示实际连接，不冒充远端已握手");
+            Render(view,970,592,"out/scoped.png");
+            s.Codex.Scoped=0;
+            s.DomainAdapter=false;
+            view.Preview(s,installed);
+            var recent=w.FindName("RecentRemote") as Button;
+            Assert(recent!=null && recent.IsEnabled && !recent.IsDefault,"无需开启增强即可主动查看本地连接记录");
+            Click(recent);
+            Assert(((TextBlock)w.FindName("Notice")).Text.Contains("未见") &&
+                ((TextBlock)w.FindName("RouteState")).Text.Contains("未开启") && w.OwnedWindows.Count==0,
+                "查看历史无记录时不启动增强、不打开授权窗口、不推断远端在线");
             Render(view,1152,813,"out/demo.png");
             Render(view,970,592,"out/compact.png");
             Assert(((ScrollViewer)w.FindName("AppScroll")).ViewportHeight>=130 &&
@@ -302,6 +326,51 @@ namespace ProxyDock
             after.Preview(s,installed);
             Assert(Controls<Button>(missingApps).Any(b=>Object.Equals(b.Content,"启动") && b.IsEnabled),
                 "Clash 启动后刷新可重新启动应用");
+            GameStatus(installed,s.Time);
+        }
+
+        static void GameStatus(List<AppItem> installed,DateTime now)
+        {
+            var play=new Dashboard(null,new Settings(),true);
+            var state=new Snapshot {Time=now};
+            var active=Item(state,"http://127.0.0.1:7897","Clash Verge","Clash 配置",true,false);
+            active.ConfiguredPort=true;
+            var steam=new PortRow { Pid=12,Remote=System.Net.IPAddress.Loopback,RemotePort=7897 };
+            state.Rows.Add(steam);
+            state.Rows.Add(new PortRow { Pid=9,Remote=System.Net.IPAddress.Loopback,RemotePort=6123 });
+            var label=(TextBlock)play.Window.FindName("RouteLabel");
+            var line=(TextBlock)play.Window.FindName("Notice");
+            Func<int,string> identify=id=>id==12?"Steam":"uu";
+            state.ObserveGame(n=>n=="r5apex_dx12" || n=="uu",identify);
+            play.Preview(state,installed);
+            Assert(label.Text.Contains("游戏保护") && line.Text.Contains("Steam") && line.Text.Contains("Clash") &&
+                ((TextBlock)play.Window.FindName("RouteState")).Text.Contains("未开启"),
+                "游戏保护与 Steam 实际使用 Clash 分开提示，不把运行中的加速器当作已开启增强");
+            Render(play,970,592,"out/playing.png");
+            steam.Connecting=true;
+            state.ObserveGame(n=>n=="uu",identify);
+            play.Preview(state,installed);
+            Assert(!label.Text.Contains("游戏保护") && !line.Text.Contains("Steam"),
+                "退出游戏但保留 UU 时清除保护提示，连接尝试不当作 Steam 已连代理");
+            steam.Connecting=false;
+            steam.RemotePort=6123;
+            state.ObserveGame(n=>n=="League of Legends",identify);
+            play.Preview(state,installed);
+            Assert(label.Text.Contains("游戏保护") && !line.Text.Contains("Steam"),
+                "其他端口的 Steam 连接不触发代理警告");
+            steam.RemotePort=7897;
+            state.ObserveGame(n=>false,id=>"uu");
+            play.Preview(state,installed);
+            Assert(!line.Text.Contains("Steam"),"不把其他应用的代理连接当成 Steam");
+            state.ObserveGame(n=>false,identify);
+            play.Preview(state,installed);
+            Assert(!label.Text.Contains("游戏保护") && line.Text.Contains("Steam"),
+                "即使未启动游戏，Steam 仍连到代理时继续提示");
+            active.Listening=false;
+            state.ObserveGame(n=>false,identify);
+            play.Preview(state,installed);
+            Assert(!line.Text.Contains("Steam") && label.Text.Contains("等待 Clash"),
+                "Clash 退出后不再显示旧连接，提示先恢复代理入口");
         }
 
         static IEnumerable<T> Controls<T>(DependencyObject parent) where T:DependencyObject
